@@ -1,19 +1,21 @@
-/* NetHack 3.6	winkey.c	$NHDT-Date: 1432512794 2015/05/25 00:13:14 $  $NHDT-Branch: master $:$NHDT-Revision: 1.7 $ */
+/* $NHDT-Header: NetHack 5.0 winkey.c 2026/09/30_14:47:34 NetHack-5.0:1.17 $ */
 /* Copyright (c) Gregg Wonderly, Naperville, Illinois,  1991,1992,1993. */
 /* NetHack may be freely redistributed.  See license for details. */
 
-#include "NH:sys/amiga/windefs.h"
-#include "NH:sys/amiga/winext.h"
-#include "NH:sys/amiga/winproto.h"
+#include "windefs.h"
+#include "winext.h"
+#include "winproto.h"
 
-amii_nh_poskey(x, y, mod) int *x, *y, *mod;
+int
+amii_nh_poskey(coordxy *x, coordxy *y, int *mod)
 {
     struct amii_WinDesc *cw;
     WETYPE type;
     struct RastPort *rp;
     struct Window *w;
+    /* No entry log for nh_poskey -- too noisy (called constantly) */
 
-    if (cw = amii_wins[WIN_MESSAGE]) {
+    if ((cw = amii_wins[WIN_MESSAGE]) != NULL) {
         cw->wflags &= ~FLMAP_SKIP;
         if (scrollmsg)
             cw->wflags |= FLMSG_FIRST;
@@ -53,10 +55,11 @@ amii_nh_poskey(x, y, mod) int *x, *y, *mod;
 }
 
 int
-amii_nhgetch()
+amii_nhgetch(void)
 {
     int ch;
     struct amii_WinDesc *cw = amii_wins[WIN_MESSAGE];
+    /* No entry log for nhgetch -- too noisy (called constantly) */
 
     if (WIN_MAP != WIN_ERR && amii_wins[WIN_MAP]) {
         cursor_on(WIN_MAP);
@@ -69,15 +72,15 @@ amii_nhgetch()
 }
 
 void
-amii_get_nh_event()
+amii_get_nh_event(void)
 {
     /* nothing now - later I have no idea.  Is this just a Mac hook? */
 }
 
 void
-amii_getret()
+amii_getret(void)
 {
-    register int c;
+    int c;
 
     raw_print("");
     raw_print("Press Return...");

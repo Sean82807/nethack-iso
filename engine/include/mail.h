@@ -1,4 +1,4 @@
-/* NetHack 3.6	mail.h	$NHDT-Date: 1524689515 2018/04/25 20:51:55 $  $NHDT-Branch: NetHack-3.6.0 $:$NHDT-Revision: 1.9 $ */
+/* $NHDT-Header: NetHack 5.0 mail.h 2026/06/20_22:26:43 NetHack-5.0:1.14 $ */
 /*      Copyright (c) 2015 by Kenneth Lorber              */
 /* NetHack may be freely redistributed.  See license for details. */
 

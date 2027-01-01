@@ -1,11 +1,11 @@
-/* NetHack 3.6	wintext.c	$NHDT-Date: 1552422654 2019/03/12 20:30:54 $  $NHDT-Branch: NetHack-3.6.2-beta01 $:$NHDT-Revision: 1.18 $ */
-/* Copyright (c) Dean Luick, 1992				  */
+/* $NHDT-Header: NetHack 5.0 wintext.c 2026/06/20_16:31:50 NetHack-5.0:1.44 $ */
+/* Copyright (c) Dean Luick, 1992                                 */
 /* NetHack may be freely redistributed.  See license for details. */
 
 /*
  * File for dealing with text windows.
  *
- *	+ No global functions.
+ *      + No global functions.
  */
 
 #ifndef SYSV
@@ -17,7 +17,8 @@
 #include <X11/Shell.h>
 #include <X11/Xos.h>
 #include <X11/Xaw/Form.h>
-#include <X11/Xaw/AsciiText.h>
+#include <X11/Xaw/Label.h>
+#include <X11/Xaw/Viewport.h>
 #include <X11/Xaw/Cardinals.h>
 #include <X11/Xatom.h>
 
@@ -28,7 +29,10 @@
 #undef PRESERVE_NO_SYSV
 #endif
 
+#define X11_BUILD
 #include "hack.h"
+#undef X11_BUILD
+
 #include "winX.h"
 #include "xwindow.h"
 
@@ -40,24 +44,26 @@
                           */
 
 static const char text_translations[] = "#override\n\
-     <BtnDown>: dismiss_text()\n\
+     <Btn1Down>: dismiss_text()\n\
+     <Btn4Down>: scroll(8)\n\
+     <Btn5Down>: scroll(2)\n\
      <Key>: key_dismiss_text()";
 
 #ifdef GRAPHIC_TOMBSTONE
 static const char rip_translations[] = "#override\n\
-     <BtnDown>: rip_dismiss_text()\n\
+     <Btn1Down>: rip_dismiss_text()\n\
+     <Btn4Down>: scroll(8)\n\
+     <Btn5Down>: scroll(2)\n\
      <Key>: rip_dismiss_text()";
 
-static Widget FDECL(create_ripout_widget, (Widget));
+static Widget create_ripout_widget(Widget);
 #endif
+
+static void free_text_buffer(struct text_buffer *);
 
 /*ARGSUSED*/
 void
-delete_text(w, event, params, num_params)
-Widget w;
-XEvent *event;
-String *params;
-Cardinal *num_params;
+delete_text(Widget w, XEvent *event, String *params, Cardinal *num_params)
 {
     struct xwindow *wp;
     struct text_info_t *text_info;
@@ -79,17 +85,13 @@ Cardinal *num_params;
 }
 
 /*
- * Callback used for all text windows.  The window is poped down on any key
+ * Callback used for all text windows.  The window is popped down on any key
  * or button down event.  It is destroyed if the main nethack code is done
  * with it.
  */
 /*ARGSUSED*/
 void
-dismiss_text(w, event, params, num_params)
-Widget w;
-XEvent *event;
-String *params;
-Cardinal *num_params;
+dismiss_text(Widget w, XEvent *event, String *params, Cardinal *num_params)
 {
     struct xwindow *wp;
     struct text_info_t *text_info;
@@ -112,11 +114,7 @@ Cardinal *num_params;
 
 /* Dismiss when a non-modifier key pressed. */
 void
-key_dismiss_text(w, event, params, num_params)
-Widget w;
-XEvent *event;
-String *params;
-Cardinal *num_params;
+key_dismiss_text(Widget w, XEvent *event, String *params, Cardinal *num_params)
 {
     char ch = key_event_to_char((XKeyEvent *) event);
     if (ch)
@@ -126,11 +124,7 @@ Cardinal *num_params;
 #ifdef GRAPHIC_TOMBSTONE
 /* Dismiss from clicking on rip image. */
 void
-rip_dismiss_text(w, event, params, num_params)
-Widget w;
-XEvent *event;
-String *params;
-Cardinal *num_params;
+rip_dismiss_text(Widget w, XEvent *event, String *params, Cardinal *num_params)
 {
     dismiss_text(XtParent(w), event, params, num_params);
 }
@@ -138,67 +132,28 @@ Cardinal *num_params;
 
 /* ARGSUSED */
 void
-add_to_text_window(wp, attr, str)
-struct xwindow *wp;
-int attr; /* currently unused */
-const char *str;
+add_to_text_window(struct xwindow *wp, int attr, /* currently unused */
+                   const char *str)
 {
     struct text_info_t *text_info = wp->text_information;
-    int width;
 
     nhUse(attr);
 
     append_text_buffer(&text_info->text, str, FALSE);
-
-    /* Calculate text width and save longest line */
-    width = XTextWidth(text_info->fs, str, (int) strlen(str));
-    if (width > text_info->max_width)
-        text_info->max_width = width;
 }
 
 void
-display_text_window(wp, blocking)
-struct xwindow *wp;
-boolean blocking;
+display_text_window(struct xwindow *wp, boolean blocking)
 {
     struct text_info_t *text_info;
     Arg args[8];
     Cardinal num_args;
-    Dimension width, height, font_height;
-    int nlines;
 
     text_info = wp->text_information;
-    width = text_info->max_width + text_info->extra_width;
     text_info->blocked = blocking;
     text_info->destroy_on_ack = FALSE;
-    font_height = nhFontHeight(wp->w);
-
-    /*
-     * Calculate the number of lines to use.  First, find the number of
-     * lines that would fit on the screen.  Next, remove four of these
-     * lines to give room for a possible window manager titlebar (some
-     * wm's put a titlebar on transient windows).  Make sure we have
-     * _some_ lines.  Finally, use the number of lines in the text if
-     * there are fewer than the max.
-     */
-    nlines = (XtScreen(wp->w)->height - text_info->extra_height) / font_height;
-    nlines -= 4;
-
-    if (nlines > text_info->text.num_lines)
-        nlines = text_info->text.num_lines;
-    if (nlines <= 0)
-        nlines = 1;
-
-    height = nlines * font_height + text_info->extra_height;
 
     num_args = 0;
-
-    if (nlines < text_info->text.num_lines) {
-        /* add on width of scrollbar.  Really should look this up,
-         * but can't until the window is realized.  Chicken-and-egg problem.
-         */
-        width += 20;
-    }
 
 #ifdef GRAPHIC_TOMBSTONE
     if (text_info->is_rip) {
@@ -212,18 +167,10 @@ boolean blocking;
     }
 #endif
 
-    if (width > (Dimension) XtScreen(wp->w)->width) { /* too wide for screen */
-        /* Back off some amount - we really need to back off the scrollbar */
-        /* width plus some extra.					   */
-        width = XtScreen(wp->w)->width - 20;
-    }
-    XtSetArg(args[num_args], XtNstring, text_info->text.text);
-    num_args++;
-    XtSetArg(args[num_args], XtNwidth, width);
-    num_args++;
-    XtSetArg(args[num_args], XtNheight, height);
+    XtSetArg(args[num_args], XtNlabel, text_info->text.text);
     num_args++;
     XtSetValues(wp->w, args, num_args);
+    X11_update_label(wp->w);
 
 #ifdef TRANSIENT_TEXT
     XtRealizeWidget(wp->popup);
@@ -234,23 +181,7 @@ boolean blocking;
 
     nh_XtPopup(wp->popup, (int) XtGrabNone, wp->w);
 
-    /* Kludge alert.  Scrollbars are not sized correctly by the Text widget */
-    /* if added before the window is displayed, so do it afterward. */
-    num_args = 0;
-    if (nlines < text_info->text.num_lines) { /* add vert scrollbar */
-        XtSetArg(args[num_args], nhStr(XtNscrollVertical),
-                 XawtextScrollAlways);
-        num_args++;
-    }
-    if (width >= (Dimension)(XtScreen(wp->w)->width - 20)) { /* too wide */
-        XtSetArg(args[num_args], nhStr(XtNscrollHorizontal),
-                 XawtextScrollAlways);
-        num_args++;
-    }
-    if (num_args)
-        XtSetValues(wp->w, args, num_args);
-
-    /* We want the user to acknowlege. */
+    /* We want the user to acknowledge. */
     if (blocking) {
         (void) x_event(EXIT_ON_EXIT);
         nh_XtPopdown(wp->popup);
@@ -258,13 +189,11 @@ boolean blocking;
 }
 
 void
-create_text_window(wp)
-struct xwindow *wp;
+create_text_window(struct xwindow *wp)
 {
     struct text_info_t *text_info;
     Arg args[8];
     Cardinal num_args;
-    Position top_margin, bottom_margin, left_margin, right_margin;
     Widget form;
 
     wp->type = NHW_TEXT;
@@ -273,9 +202,6 @@ struct xwindow *wp;
         (struct text_info_t *) alloc(sizeof(struct text_info_t));
 
     init_text_buffer(&text_info->text);
-    text_info->max_width = 0;
-    text_info->extra_width = 0;
-    text_info->extra_height = 0;
     text_info->blocked = FALSE;
     text_info->destroy_on_ack = TRUE; /* Ok to destroy before display */
 #ifdef GRAPHIC_TOMBSTONE
@@ -298,51 +224,46 @@ struct xwindow *wp;
         wp->popup,
         XtParseTranslationTable("<Message>WM_PROTOCOLS: delete_text()"));
 
+    /* Create the viewport */
+    num_args = 0;
+    XtSetArg(args[num_args], XtNallowVert, True);
+    num_args++;
+    XtSetArg(args[num_args], XtNallowHoriz, True);
+    num_args++;
+    XtSetArg(args[num_args], XtNtranslations,
+             XtParseTranslationTable(text_translations)), num_args++;
+    Widget viewport = XtCreateManagedWidget(
+        "text_viewport",     /* name */
+        viewportWidgetClass, /* widget class from Window.h */
+        wp->popup,           /* parent widget */
+        args,                /* set some values */
+        num_args);           /* number of values to set */
+
     num_args = 0;
     XtSetArg(args[num_args], XtNallowShellResize, True), num_args++;
     XtSetArg(args[num_args], XtNtranslations,
              XtParseTranslationTable(text_translations)), num_args++;
-    form = XtCreateManagedWidget("form", formWidgetClass, wp->popup, args,
+    form = XtCreateManagedWidget("form", formWidgetClass, viewport, args,
                                  num_args);
 
     num_args = 0;
-    XtSetArg(args[num_args], nhStr(XtNdisplayCaret), False);
-    num_args++;
-    XtSetArg(args[num_args], XtNresize, XawtextResizeBoth);
-    num_args++;
     XtSetArg(args[num_args], XtNtranslations,
              XtParseTranslationTable(text_translations));
     num_args++;
+    XtSetArg(args[num_args], XtNjustify, XtJustifyLeft); num_args++;
 
-    wp->w = XtCreateManagedWidget(killer.name[0] && WIN_MAP == WIN_ERR
+    wp->w = XtCreateManagedWidget(svk.killer.name[0] && WIN_MAP == WIN_ERR
                                       ? "tombstone"
                                       : "text_text", /* name */
-                                  asciiTextWidgetClass,
+                                  labelWidgetClass,
                                   form,      /* parent widget */
                                   args,      /* set some values */
                                   num_args); /* number of values to set */
-
-    /* Get the font and margin information. */
-    num_args = 0;
-    XtSetArg(args[num_args], XtNfont, &text_info->fs);
-    num_args++;
-    XtSetArg(args[num_args], nhStr(XtNtopMargin), &top_margin);
-    num_args++;
-    XtSetArg(args[num_args], nhStr(XtNbottomMargin), &bottom_margin);
-    num_args++;
-    XtSetArg(args[num_args], nhStr(XtNleftMargin), &left_margin);
-    num_args++;
-    XtSetArg(args[num_args], nhStr(XtNrightMargin), &right_margin);
-    num_args++;
-    XtGetValues(wp->w, args, num_args);
-
-    text_info->extra_width = left_margin + right_margin;
-    text_info->extra_height = top_margin + bottom_margin;
+    X11_wrap_widget(wp->w, NHW_TEXT);
 }
 
 void
-destroy_text_window(wp)
-struct xwindow *wp;
+destroy_text_window(struct xwindow *wp)
 {
     /* Don't need to pop down, this only called from dismiss_text(). */
 
@@ -365,8 +286,7 @@ struct xwindow *wp;
 }
 
 void
-clear_text_window(wp)
-struct xwindow *wp;
+clear_text_window(struct xwindow *wp)
 {
     clear_text_buffer(&wp->text_information->text);
 }
@@ -376,10 +296,7 @@ struct xwindow *wp;
 
 /* Append a line to the text buffer. */
 void
-append_text_buffer(tb, str, concat)
-struct text_buffer *tb;
-const char *str;
-boolean concat;
+append_text_buffer(struct text_buffer *tb, const char *str, boolean concat)
 {
     char *copy;
     int length;
@@ -410,7 +327,7 @@ boolean concat;
     if (tb->num_lines) { /* not first --- append a newline */
         char appchar = '\n';
 
-        if (concat && !index("!.?'\")", tb->text[tb->text_last - 1])) {
+        if (concat && !strchr("!.?'\")", tb->text[tb->text_last - 1])) {
             appchar = ' ';
             tb->num_lines--; /* offset increment at end of function */
         }
@@ -424,7 +341,7 @@ boolean concat;
         if (length) {
             /* Remove all newlines. Otherwise we have a confused line count. */
             copy = (tb->text + tb->text_last);
-            while ((copy = index(copy, '\n')) != (char *) 0)
+            while ((copy = strchr(copy, '\n')) != (char *) 0)
                 *copy = ' ';
         }
 
@@ -436,8 +353,7 @@ boolean concat;
 
 /* Initialize text buffer. */
 void
-init_text_buffer(tb)
-struct text_buffer *tb;
+init_text_buffer(struct text_buffer *tb)
 {
     tb->text = (char *) alloc(START_SIZE);
     tb->text[0] = '\0';
@@ -448,8 +364,7 @@ struct text_buffer *tb;
 
 /* Empty the text buffer */
 void
-clear_text_buffer(tb)
-struct text_buffer *tb;
+clear_text_buffer(struct text_buffer *tb)
 {
     tb->text_last = 0;
     tb->text[0] = '\0';
@@ -457,9 +372,8 @@ struct text_buffer *tb;
 }
 
 /* Free up allocated memory. */
-void
-free_text_buffer(tb)
-struct text_buffer *tb;
+static void
+free_text_buffer(struct text_buffer *tb)
 {
     free(tb->text);
     tb->text = (char *) 0;
@@ -470,7 +384,7 @@ struct text_buffer *tb;
 
 #ifdef GRAPHIC_TOMBSTONE
 
-static void FDECL(rip_exposed, (Widget, XtPointer, XtPointer));
+static void rip_exposed(Widget, XtPointer, XtPointer);
 
 static XImage *rip_image = 0;
 
@@ -489,20 +403,26 @@ calculate_rip_text(int how, time_t when)
 
     char buf[BUFSZ];
     char *dpx;
-    int line;
-    long year;
+    int line, year;
+    long cash;
 
     /* Put name on stone */
-    Sprintf(rip_line[NAME_LINE], "%s", plname);
+    Sprintf(rip_line[NAME_LINE], "%.16s", svp.plname); /* STONE_LINE_LEN */
 
     /* Put $ on stone */
-    Sprintf(rip_line[GOLD_LINE], "%ld Au", done_money);
+    cash = max(gd.done_money, 0L);
+    /* arbitrary upper limit; practical upper limit is quite a bit less */
+    if (cash > 999999999L)
+        cash = 999999999L;
+    Sprintf(buf, "%ld Au", cash);
+    Sprintf(rip_line[GOLD_LINE], "%ld Au", cash);
+
     /* Put together death description */
     formatkiller(buf, sizeof buf, how, FALSE);
 
     /* Put death type on stone */
     for (line = DEATH_LINE, dpx = buf; line < YEAR_LINE; line++) {
-        register int i, i0;
+        int i, i0;
         char tmpchar;
 
         if ((i0 = strlen(dpx)) > STONE_LINE_LEN) {
@@ -523,8 +443,8 @@ calculate_rip_text(int how, time_t when)
     }
 
     /* Put year on stone */
-    year = yyyymmdd(when) / 10000L;
-    Sprintf(rip_line[YEAR_LINE], "%4ld", year);
+    year = (int) ((yyyymmdd(when) / 10000L) % 10000L);
+    Sprintf(rip_line[YEAR_LINE], "%4d", year);
 }
 
 /*
@@ -532,17 +452,15 @@ calculate_rip_text(int how, time_t when)
  */
 /*ARGSUSED*/
 static void
-rip_exposed(w, client_data, widget_data)
-Widget w;
-XtPointer client_data UNUSED;
-XtPointer widget_data; /* expose event from Window widget */
+rip_exposed(Widget w, XtPointer client_data UNUSED,
+            XtPointer widget_data) /* expose event from Window widget */
 {
     XExposeEvent *event = (XExposeEvent *) widget_data;
     Display *dpy = XtDisplay(w);
     Arg args[8];
     XGCValues values;
     XtGCMask mask;
-    GC gc;
+    GC ggc;
     static Pixmap rip_pixmap = None;
     int i, x, y;
 
@@ -559,32 +477,64 @@ XtPointer widget_data; /* expose event from Window widget */
         XDestroyImage(rip_image); /* data bytes free'd also */
     }
 
-    mask = GCFunction | GCForeground | GCGraphicsExposures | GCFont;
     values.graphics_exposures = False;
     XtSetArg(args[0], XtNforeground, &values.foreground);
     XtGetValues(w, args, 1);
     values.function = GXcopy;
+#ifdef USE_XFT
+    mask = GCFunction | GCForeground | GCGraphicsExposures;
+#else
+    mask = GCFunction | GCForeground | GCGraphicsExposures | GCFont;
     values.font = WindowFont(w);
-    gc = XtGetGC(w, mask, &values);
+#endif
+    ggc = XtGetGC(w, mask, &values);
 
     if (rip_pixmap != None) {
-        XCopyArea(dpy, rip_pixmap, XtWindow(w), gc, event->x, event->y,
+        XCopyArea(dpy, rip_pixmap, XtWindow(w), ggc, event->x, event->y,
                   event->width, event->height, event->x, event->y);
     }
 
     x = appResources.tombtext_x;
     y = appResources.tombtext_y;
+#ifdef USE_XFT
+    Display *display = XtDisplay(w);
+    Screen *screen = DefaultScreenOfDisplay(display);
+    Visual *visual = DefaultVisualOfScreen(screen);
+    Colormap cmap = DefaultColormapOfScreen(screen);
+    XftDraw *draw = XftDrawCreate(display, XtWindow(w), visual, cmap);
+    XftFont *font = XftFontOpenName(display, DefaultScreen(display),
+                                    appResources.font_rip);
+    XftColor foreground;
+    X11_new_color(w, values.foreground, &foreground);
+    for (i = 0; i <= YEAR_LINE; i++) {
+        size_t len = strlen(rip_line[i]);
+        XGlyphInfo extents;
+        XftTextExtents8(display, font,
+                        (const FcChar8 *) rip_line[i], len,
+                        &extents);
+        int width = extents.width - extents.x;
+
+        XftDrawString8(draw, &foreground, font, x - width / 2, y,
+                       (const FcChar8 *) rip_line[i], len);
+        x += appResources.tombtext_dx;
+        y += appResources.tombtext_dy;
+    }
+    XftFontClose(display, font);
+    XftDrawDestroy(draw);
+    XftColorFree(display, visual, cmap, &foreground);
+#else /* !USE_XFT */
     for (i = 0; i <= YEAR_LINE; i++) {
         int len = strlen(rip_line[i]);
         XFontStruct *font = WindowFontStruct(w);
         int width = XTextWidth(font, rip_line[i], len);
 
-        XDrawString(dpy, XtWindow(w), gc, x - width / 2, y, rip_line[i], len);
+        XDrawString(dpy, XtWindow(w), ggc, x - width / 2, y, rip_line[i], len);
         x += appResources.tombtext_dx;
         y += appResources.tombtext_dy;
     }
+#endif /* ?USE_XFT */
 
-    XtReleaseGC(w, gc);
+    XtReleaseGC(w, ggc);
 }
 
 /*
@@ -601,13 +551,17 @@ create_ripout_widget(Widget parent)
 
     if (!rip_image) {
         XpmAttributes attributes;
-        int errorcode;
+        struct nh_privs privs;
+        int errorcode = XpmOpenFailed;
 
         attributes.valuemask = XpmCloseness;
         attributes.closeness = 65535; /* Try anything */
-        errorcode = XpmReadFileToImage(XtDisplay(parent),
-                                       appResources.tombstone,
-                                       &rip_image, 0, &attributes);
+        if (nh_drop_privs(&privs)) {
+            errorcode = XpmReadFileToImage(XtDisplay(parent),
+                                           appResources.tombstone,
+                                           &rip_image, 0, &attributes);
+            nh_regain_privs(&privs);
+        }
         if (errorcode != XpmSuccess) {
             char buf[BUFSZ];
 

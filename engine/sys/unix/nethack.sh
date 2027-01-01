@@ -1,5 +1,5 @@
 #!/bin/sh
-# NetHack 3.6  nethack.sh	$NHDT-Date: 1552425075 2019/03/12 21:11:15 $  $NHDT-Branch: NetHack-3.6.2-beta01 $:$NHDT-Revision: 1.20 $
+# $NHDT-Header: NetHack 5.0 nethack.sh 2026/04/26_14:41:11 NetHack-5.0:1.25 $
 # Copyright (c) 2015 by Kenneth Lorber, Kensington, Maryland
 # NetHack may be freely redistributed.  See license for details.
 

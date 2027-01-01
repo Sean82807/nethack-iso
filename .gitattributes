@@ -1,0 +1,3 @@
+# build output: offsets into the data file must survive a checkout
+web/engine/*.data binary
+web/engine/*.wasm binary

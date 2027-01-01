@@ -1,6 +1,6 @@
 # NetHack — 심연의 회랑
 
-원본 NetHack 3.6.7의 C 소스를 WebAssembly로 컴파일하고, 그 위에 직접 만든 쿼터뷰 그래픽과 한국어 화면을 얹은 브라우저 게임입니다. 규칙은 원본 C 코드가 그대로 실행하므로 따로 옮겨 적은 게임 로직이 없습니다. 모든 그림은 코드로 만든 자체 제작물입니다.
+원본 NetHack 5.0.1의 C 소스를 WebAssembly로 컴파일하고, 그 위에 직접 만든 쿼터뷰 그래픽과 한국어 화면을 얹은 브라우저 게임입니다. 규칙은 원본 C 코드가 그대로 실행하므로 따로 옮겨 적은 게임 로직이 없습니다. 모든 그림은 코드로 만든 자체 제작물입니다.
 
 ## 실행
 
@@ -30,7 +30,7 @@ python -m http.server 8733 --directory web
 
 | 위치 | 내용 |
 |---|---|
-| `engine/` | NetHack 3.6.7 소스. 고친 곳은 `nethack-iso` 또는 `WEB_GRAPHICS`로 찾을 수 있습니다 |
+| `engine/` | NetHack 5.0.1 소스. 고친 곳은 `nethack-iso` 또는 `WEB_GRAPHICS`로 찾을 수 있습니다 |
 | `engine/win/web/` | 웹용 창 포트(`winweb.c`)와 비정상 종료 복구(`webrecover.c`) |
 | `tools/` | 빌드와 엔진 테스트 |
 | `web/js/engine.js` | 엔진과 화면 사이의 연결 |

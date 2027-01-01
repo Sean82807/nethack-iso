@@ -2,6 +2,9 @@
 // draws or says and answers when it asks.
 import create from '../engine/nethack.mjs';
 const K = c => c.charCodeAt(0);
+export const OPTIONS = `OPTIONS=showexp,time,runmode:walk,mention_walls,pickup_types:$,autopickup,!splash_screen,msghistory:60
+OPTIONS=disclose:yi ya yv yg yc yo
+OPTIONS=cond_held,cond_trap,cond_tethered,cond_paralyzed,cond_sleep,cond_unconscious,cond_woundedlegs,cond_slip,cond_ice,cond_submerged,cond_holding`;
 
 export class Engine {
   constructor(ui, world) { this.ui = ui; this.world = world; this.q = []; this.wins = {}; this.ext = []; this.mons = []; this.objs = []; this.cmap = []; this.roles = [[], [], [], []]; this.combos = []; this.inv = []; this.st = {}; this.dir = null; this.lines = 0; this.nh = this.port(); }
@@ -12,7 +15,7 @@ export class Engine {
   get busy() { return !this.wait; }
   async boot(progress) {
     const nh = this.nh; this.M = await create({ nh, noInitialRun: true, locateFile: p => new URL('../engine/' + p, import.meta.url).href, print: t => console.log(t), printErr: t => console.warn(t), onExit: () => this.over(), setStatus: s => { const m = /(\d+)\/(\d+)/.exec(s); if (m) progress(m[1] / m[2] * 100); },
-      preRun: [m => { m.ENV.USER = 'player'; m.ENV.NETHACKOPTIONS = 'showexp,time,runmode:walk,mention_walls,pickup_types:$,autopickup,boulder:0,!splash_screen,disclose:yi ya yv yg yc yo,msghistory:60'; }] });
+      preRun: [m => { m.ENV.USER = 'player'; m.ENV.HOME = '/home/web_user'; }] });
     this.M.IDBFS.quit = () => {}; // the runtime would close the database under the last save when the game ends
     const F = this.M.FS; F.mkdirTree('/play'); this.idb = false; try { F.mount(this.M.IDBFS, {}, '/play'); await this.sync(true); this.idb = true; } catch (e) { console.warn('no persistent storage', e); }
     F.mkdirTree('/play/save'); for (const f of ['perm', 'record', 'logfile', 'xlogfile']) if (!F.analyzePath('/play/' + f).exists) F.writeFile('/play/' + f, '');
@@ -21,12 +24,13 @@ export class Engine {
   persist() { if (!this.idb) return; if (this.syncing) { this.again = true; return; } this.syncing = this.sync(false).catch(e => console.warn('save sync', e)).then(() => { this.syncing = null; if (this.again) { this.again = false; this.persist(); } }); }
   heroes() { const F = this.M.FS, s = new Map(); for (const f of F.readdir('/play/save')) if (/^0\w/.test(f)) s.set(f.slice(1).replace(/\.\w+$/, ''), F.stat('/play/save/' + f).mtime); for (const f of F.readdir('/play')) { const m = /^0(\w+)\.0$/.exec(f); if (m && !s.has(m[1])) s.set(m[1], F.stat('/play/' + f).mtime); } return [...s].sort((a, b) => b[1] - a[1]).map(([name, t]) => ({ name, t })); }
   forget(name) { const F = this.M.FS; for (const d of ['/play/save/', '/play/']) for (const f of F.readdir(d)) if (f === '0' + name || f.startsWith('0' + name + '.')) F.unlink(d + f); this.persist(); }
-  start(name, flags = []) {
+  start(name, flags = [], tutorial = false) {
     const M = this.M, F = M.FS, base = '0' + (flags.includes('-D') ? 'wizard' : name); // debug mode renames the hero
     if (F.analyzePath('/play/' + base + '.0').exists) { // the last session ended without saving
       const n = M.lengthBytesUTF8(base) + 1, p = M._malloc(n); M.stringToUTF8(base, p, n); let r = 1; try { r = M._web_recover(p); } catch (e) { console.warn('recover', e); } M._free(p);
       if (r) for (const f of F.readdir('/play')) if (f.startsWith(base + '.')) F.unlink('/play/' + f);
     }
+    F.writeFile('/home/web_user/.nethackrc', `${OPTIONS}\nOPTIONS=${tutorial ? '' : '!'}tutorial\n`);
     this.started = true; try { M.callMain(['-u' + name, ...flags]); } catch (e) { if (e?.name !== 'ExitStatus') throw e; }
   }
   async over() { if (this.done) return; this.done = true; this.persist(); while (this.syncing) await this.syncing; this.ui.ended(this.bye); }
@@ -48,7 +52,7 @@ export class Engine {
       roleDef(kind, i, a, b, c) { self.roles[kind][i] = { a, b, c }; }, roleCombo(...a) { self.combos.push(a); }, playerSelection: () => ui.chooseHero(self.roles, self.combos),
       status(f, t, c, p) { self.st[f] = t; if (f === 18) self.hp(parseInt(t, 10)); }, condition(m) { self.st.cond = m; }, statusEnable() {}, statusFlush: () => ui.status(self.st),
       invBegin() { self.ni = []; }, invItem(l, name, glyph, cls, worn, quan) { self.ni.push({ l: String.fromCharCode(l), name, glyph, cls, worn, quan }); }, invEnd() { self.inv = self.ni; ui.inventory?.(self.inv); },
-      rip: (...a) => { self.dead = a; ui.rip(...a); }, glyphLayout(a) { self.lay = a; }, defMon(i, name, cls, color, size, f1, f2, lvl) { self.mons[i] = { name, cls, color, size, f1, f2, lvl }; }, defObj(i, name, descr, cls, color, mat, skill) { self.objs[i] = { name, descr, cls, color, mat, skill }; },
+      rip: (...a) => { self.dead = a; ui.rip(...a); }, glyphLayout(a) { self.lay = a; }, defMon(i, name, cls, color, size, f1, f2, lvl, male, fem) { self.mons[i] = { name, cls, color, size, f1, f2, lvl, male, fem }; }, defObj(i, name, descr, cls, color, mat, skill) { self.objs[i] = { name, descr, cls, color, mat, skill }; },
       defCmap(i, t) { self.cmap[i] = t; if (i === 0) { world.setDefs(self.lay, self.mons, self.objs); world.cmap = self.cmap; } },
     };
   }

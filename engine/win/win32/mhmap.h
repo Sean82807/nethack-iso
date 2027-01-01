@@ -1,4 +1,4 @@
-/* NetHack 3.6	mhmap.h	$NHDT-Date: 1432512810 2015/05/25 00:13:30 $  $NHDT-Branch: master $:$NHDT-Revision: 1.15 $ */
+/* $NHDT-Header: NetHack 5.0 mhmap.h 2026/06/20_22:26:43 NetHack-5.0:1.22 $ */
 /* Copyright (C) 2001 by Alex Kompel 	 */
 /* NetHack may be freely redistributed.  See license for details. */
 

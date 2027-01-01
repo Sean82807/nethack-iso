@@ -1,5 +1,7 @@
-/* NetHack 3.6	oldcrtl.c	$NHDT-Date: 1432512789 2015/05/25 00:13:09 $  $NHDT-Branch: master $:$NHDT-Revision: 1.8 $ */
-/*	 Pat Rankin  May'90					  */
+/* $NHDT-Header: NetHack 5.0 oldcrtl.c 2026/04/26_14:47:48 NetHack-5.0:1.14 $ */
+/* Copyright (c) 1990 by Robert Patrick Rankin */
+/* NetHack may be freely redistributed.  See license for details. */
+
 /* VMS NetHack support, not needed for vms 4.6,4.7,5.x,or later   */
 
 #ifdef VERYOLD_VMS
@@ -7,7 +9,7 @@
  * The following routines are used by NetHack but were not available
  * from the C Run-Time Library (VAXCRTL) prior to VMS V4.6.
  *
- *	atexit, memcmp, memcpy, qsort, rename, vprintf, vsprintf
+ *        atexit, memcmp, memcpy, qsort, rename, vprintf, vsprintf
  *
  * Most of them are implemented here, but others will have to be worked
  * around in another fashion [such as '#define USE_OLDARGS' (even though

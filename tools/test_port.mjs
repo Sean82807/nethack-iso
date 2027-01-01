@@ -20,7 +20,8 @@ async function session(files, args, script, setup) {
     status(f, v) { S.st[f] = v.trim(); }, level(l) { S.lev = l; }, cells(c, a, b, x, y) { S.x = x; S.y = y; S.c = Int32Array.from(c); }, extDef(i, n) { (S.ext ||= [])[i] = n; },
     invBegin() { S.inv = []; }, invItem(l, n) { S.inv.push(String.fromCharCode(l) + ' ' + n); }, playerSelection: () => 10 | 0 << 8 | 0 << 16 | 1 << 20, askName: () => 'Kim' },
     { get: (t, k) => t[k] || (() => {}) });
-  const M = await create({ nh, noInitialRun: true, wasmBinary: bin, locateFile: p => new URL('../web/engine/' + p, import.meta.url).pathname.slice(1), print() {}, printErr: t => S.msgs.push('ERR ' + t), onExit: over });
+  const M = await create({ nh, noInitialRun: true, wasmBinary: bin, locateFile: p => new URL('../web/engine/' + p, import.meta.url).pathname.slice(1), print() {}, printErr: t => S.msgs.push('ERR ' + t), onExit: over, preRun: [m => { m.ENV.USER = 'player'; m.ENV.HOME = '/home/web_user'; }] });
+  M.FS.mkdirTree('/home/web_user'); M.FS.writeFile('/home/web_user/.nethackrc', 'OPTIONS=!tutorial,time,showexp,autopickup,pickup_types:$\n');
   M.FS.mkdirTree('/play/save'); for (const f of ['perm', 'record', 'logfile', 'xlogfile']) M.FS.writeFile('/play/' + f, '');
   for (const f in files) M.FS.writeFile(f, files[f]);
   const snap = () => { const o = {}; for (const d of ['/play', '/play/save']) for (const f of M.FS.readdir(d)) { const p = d + '/' + f; if (f[0] !== '.' && !M.FS.isDir(M.FS.stat(p).mode)) o[p] = M.FS.readFile(p).slice(); } return o; };

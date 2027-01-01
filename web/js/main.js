@@ -22,6 +22,6 @@ try {
   stage(); world.setZoom(8); requestAnimationFrame(frame);
   await engine.boot(p => load.querySelector('i')?.style.setProperty('--p', p)); load.style.opacity = 0; setTimeout(() => load.remove(), 500);
   world.showHero(11, 0, true); if (innerWidth > 760) { world.offX = 1.6; world.offZ = -1.6; } else { world.offX = world.offZ = 1.2; }
-  const [name, flags] = await ui.title(engine.heroes()); world.offX = world.offZ = 0; world.setZoom(11.5);
-  const wait = setInterval(() => { if (engine.lay && engine.lev) { clearInterval(wait); ui.hud(); } }, 40); engine.start(name, flags);
+  const [name, flags, tutorial] = await ui.title(engine.heroes()); world.offX = world.offZ = 0; world.setZoom(11.5);
+  const wait = setInterval(() => { if (engine.lay && engine.lev) { clearInterval(wait); ui.hud(); } }, 40); engine.start(name, flags, tutorial);
 } catch (e) { fail(e); }

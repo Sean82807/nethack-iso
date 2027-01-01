@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-"""Build the NetHack 3.6.7 engine to WebAssembly.
+"""Build the NetHack 5.0.1 engine to WebAssembly.
 
-  python tools/build.py host     build/run makedefs, dgn_comp, lev_comp -> headers + data
+  python tools/build.py host     build/run makedefs, gather the Lua levels -> data
   python tools/build.py engine   compile the game and the web window port -> web/engine/
   python tools/build.py          both
 
@@ -18,20 +18,27 @@ EMCC = [sys.executable, '-E', os.path.join(EMSDK, 'upstream', 'emscripten', 'emc
 ENV = dict(os.environ, EM_CONFIG=os.path.join(EMSDK, '.emscripten'), PYTHONIOENCODING='utf-8')
 NODE = shutil.which('node')
 
-DEFS = ['-DNOTPARMDECL', '-DNOTTYGRAPHICS', '-DWEB_GRAPHICS', '-DDEFAULT_WINDOW_SYS="web"',
+DEFS = ['-DCROSS_TO_WASM', '-DNOTTYGRAPHICS', '-DWEB_GRAPHICS', '-DDEFAULT_WINDOW_SYS="web"',
         '-DHACKDIR="/nethack"', '-DVAR_PLAYGROUND="/play"', '-DSYSCF', '-DSYSCF_FILE="/nethack/sysconf"',
-        '-DNOMAIL', '-DNOSHELL', '-DNOSUSPEND', '-DSTATUS_HILITES', '-DCONFIG_ERROR_SECURE=FALSE']
-CFLAGS = ['-std=gnu99', '-w', '-I' + os.path.join(ENG, 'include')] + DEFS
+        '-DNOMAIL', '-DNOSHELL', '-DNOSUSPEND', '-DNOCRASHREPORT', '-DNOPANICTRACE', '-DNO_SIGNAL',
+        '-DCONFIG_ERROR_SECURE=FALSE',
+        # the C library's stubs know no users; win/web/winweb.c has the one local player
+        '-Dgetpwuid=web_getpwuid', '-Dgetpwnam=web_getpwnam']
+LUA = os.path.join(ENG, 'nhlua', 'lua', 'src')
+CFLAGS = ['-std=gnu99', '-w', '-I' + os.path.join(ENG, 'include'), '-I' + LUA] + DEFS
 
-GAME = '''allmain alloc apply artifact attrib ball bones botl cmd dbridge decl detect dig display dlb do
-do_name do_wear dog dogmove dokick dothrow drawing dungeon eat end engrave exper explode extralev files
-fountain hack hacklib invent isaac64 light lock mail makemon mapglyph mcastu mhitm mhitu minion mklev mkmap
-mkmaze mkobj mkroom mon mondata monmove monst mplayer mthrowu muse music o_init objects objnam options
-pager pickup pline polyself potion pray priest quest questpgr read rect region restore rip rnd role rumors
-save shk shknam sit sounds sp_lev spell steal steed sys teleport timeout topten track trap u_init uhitm
-vault version vision vis_tab weapon were wield windows wizard worm worn write zap'''.split()
-SPEC = '''bigroom castle endgame gehennom knox medusa mines oracle sokoban tower yendor Arch Barb Caveman
-Healer Knight Monk Priest Ranger Rogue Samurai Tourist Valkyrie Wizard'''.split()
+GAME = '''allmain alloc apply artifact attrib ball bones botl calendar cfgfiles cmd coloratt date dbridge decl detect
+dig display dlb do do_name do_wear dog dogmove dokick dothrow drawing dungeon earlyarg eat end engrave exper
+explode extralev files fountain getpos glyphs hack hacklib hackperm iactions insight invent isaac64 light lock
+mail makemon mcastu mdlib mhitm mhitu minion mklev mkmap mkmaze mkobj mkroom mon mondata monmove monst mplayer
+mthrowu muse music nhlobj nhlsel nhlua nhmd4 o_init objects objnam options pager pickup pline polyself potion
+pray priest quest questpgr read rect region report restore revision rip rnd role rumors save selvar sfbase
+sfstruct shk shknam sit sounds sp_lev spell stairs steal steed strutil symbols sys teleport timeout topten
+track trap u_init uhitm utf8map vault version vision weapon were wield windows wizard wizcmds worm worn write
+zap'''.split()
+LUASRC = '''lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes lparser lstate lstring ltable
+ltm lundump lvm lzio lauxlib lbaselib lcorolib ldblib liolib lmathlib loadlib loslib lstrlib ltablib lutf8lib
+linit'''.split()
 
 
 def run(cmd, cwd=None):
@@ -66,40 +73,28 @@ def link_tool(name, srcs):
 
 def host():
     e = lambda *p: os.path.join(ENG, *p)
-    for f in ('dgn_comp.h', 'lev_comp.h'):
-        shutil.copy2(e('sys', 'share', f), e('include', f))
-    for f in ('dgn_lex.c', 'dgn_yacc.c', 'lev_lex.c', 'lev_yacc.c'):
-        shutil.copy2(e('sys', 'share', f), e('util', f))
-    # makedefs only needs monst.c/objects.c; they include headers that must exist first
-    makedefs = link_tool('makedefs', [e('util', 'makedefs.c'), e('src', 'monst.c'), e('src', 'objects.c')])
-    for flag in '-v', '-o', '-p', '-z':
-        makedefs(flag, cwd=e('util'))
-    print('headers generated')
-    for flag in '-d', '-r', '-q', '-h', '-s', '-e':
+    makedefs = link_tool('makedefs', [e('util', 'makedefs.c'), e('util', 'panic.c')]
+                         + [e('src', x + '.c') for x in ('monst', 'objects', 'date', 'alloc', 'hacklib')])
+    for flag in '-d', '-r', '-h', '-1', '-2', '-3':
         makedefs(flag, cwd=e('dat'))
-    base = [e('src', 'alloc.c'), e('util', 'panic.c')]
-    dgn = link_tool('dgn_comp', [e('util', x) for x in ('dgn_yacc.c', 'dgn_lex.c', 'dgn_main.c')] + base)
-    dgn('dungeon.pdf', cwd=e('dat'))
-    lev = link_tool('lev_comp', [e('util', x) for x in ('lev_yacc.c', 'lev_lex.c', 'lev_main.c')] + base
-                    + [e('src', x) for x in ('drawing.c', 'decl.c', 'monst.c', 'objects.c')])
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        list(ex.map(lambda s: lev(s + '.des', cwd=e('dat')), SPEC))
     # the read-only playground
     pg = os.path.join(BLD, 'nethack')
     shutil.rmtree(pg, ignore_errors=True)
     os.makedirs(pg)
-    names = '''bogusmon data engrave epitaph rumors quest.dat oracles options dungeon cmdhelp help hh history
-      keyhelp opthelp wizhelp symbols tribute license'''.split()
-    for f in [e('dat', n) for n in names] + glob.glob(e('dat', '*.lev')):
+    names = '''bogusmon data engrave epitaph rumors oracles cmdhelp help hh history keyhelp opthelp optmenu
+      usagehlp wizhelp symbols tribute license'''.split()
+    levels = glob.glob(e('dat', '*.lua'))
+    for f in [e('dat', n) for n in names] + levels:
         shutil.copy2(f, pg)
     shutil.copy2(os.path.join(ENG, 'win', 'web', 'sysconf'), pg)
-    print('data files: %d (%d levels)' % (len(os.listdir(pg)), len(glob.glob(pg + '/*.lev'))))
+    print('data files: %d (%d in Lua)' % (len(os.listdir(pg)), len(levels)))
 
 
 def engine(debug=False):
     e = lambda *p: os.path.join(ENG, *p)
     srcs = [e('src', g + '.c') for g in GAME] + [e('sys', 'share', 'posixregex.c'), e('sys', 'unix', 'unixmain.c'),
-            e('sys', 'unix', 'unixunix.c'), e('win', 'web', 'winweb.c'), e('win', 'web', 'webrecover.c')]
+            e('sys', 'unix', 'unixunix.c'), e('win', 'web', 'winweb.c'), e('win', 'web', 'webrecover.c')] \
+        + [os.path.join(LUA, x + '.c') for x in LUASRC]
     opt = ['-O1', '-g2'] if debug else ['-O2']
     objs = compile_all(srcs, os.path.join(BLD, 'debug' if debug else 'game'), CFLAGS + opt)
     out = os.path.join(BLD, 'debug') if debug else os.path.join(ROOT, 'web', 'engine')

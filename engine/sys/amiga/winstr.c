@@ -1,26 +1,23 @@
-/* NetHack 3.6	winstr.c	$NHDT-Date: 1432512795 2015/05/25 00:13:15 $  $NHDT-Branch: master $:$NHDT-Revision: 1.7 $ */
+/* $NHDT-Header: NetHack 5.0 winstr.c 2026/09/30_14:47:34 NetHack-5.0:1.27 $ */
 /* Copyright (c) Gregg Wonderly, Naperville, Illinois,  1991,1992,1993. */
 /* NetHack may be freely redistributed.  See license for details. */
 
-#include "NH:sys/amiga/windefs.h"
-#include "NH:sys/amiga/winext.h"
-#include "NH:sys/amiga/winproto.h"
-
+#include "windefs.h"
+#include "winext.h"
+#include "winproto.h"
 /* Put a string into the indicated window using the indicated attribute */
 
 void
-amii_putstr(window, attr, str)
-winid window;
-int attr;
-const char *str;
+amii_putstr(winid window, int attr, const char *str)
 {
     int fudge;
     int len;
     struct Window *w;
     register struct amii_WinDesc *cw;
     char *ob;
-    int i, j, n0, bottom, totalvis, wheight;
+    int i, j, n0, bottom, wheight;
     static int wrapping = 0;
+
 
     /* Always try to avoid a panic when there is no window */
     if (window == WIN_ERR) {
@@ -76,8 +73,8 @@ const char *str;
 
         while (isspace(*str))
             str++;
-        strncpy(toplines, str, TBUFSZ);
-        toplines[TBUFSZ - 1] = 0;
+        strncpy(gt.toplines, str, TBUFSZ);
+        gt.toplines[TBUFSZ - 1] = 0;
 
         /* For initial message to be visible, we need to explicitly position
          * the
@@ -96,15 +93,15 @@ const char *str;
             memcpy(cw->data, &cw->data[1],
                    (iflags.msg_history - 1) * sizeof(char *));
             cw->data[iflags.msg_history - 1] =
-                (char *) alloc(strlen(toplines) + 5);
+                (char *) alloc(strlen(gt.toplines) + SOFF + 4);
             strcpy(cw->data[i = iflags.msg_history - 1] + SOFF
                        + (scrollmsg != 0),
-                   toplines);
+                   gt.toplines);
         } else {
             /* Otherwise, allocate a new one and copy the line in */
-            cw->data[cw->maxrow] = (char *) alloc(strlen(toplines) + 5);
+            cw->data[cw->maxrow] = (char *) alloc(strlen(gt.toplines) + SOFF + 4);
             strcpy(cw->data[i = cw->maxrow++] + SOFF + (scrollmsg != 0),
-                   toplines);
+                   gt.toplines);
         }
         cw->data[i][SEL_ITEM] = 1;
         cw->data[i][VATTR] = attr + 1;
@@ -128,8 +125,25 @@ const char *str;
                     p = (char *) str;
 
                 if (p == str) {
-                    /*    p = (char *)&str[ cw->cols ]; */
-                    outmore(cw);
+                    /* No whitespace within visible width. */
+                    if (cw->curx > 0) {
+                        /* Mid-line: clear it and retry at column 0. */
+                        outmore(cw);
+                        continue;
+                    }
+                    /* Already at line start: word is longer than one
+                     * line, so force-break it at the column boundary. */
+                    i = cw->cols - 1 - fudge;
+                    if (i <= 0)
+                        i = 1;
+                    if ((size_t) i > strlen(str))
+                        i = strlen(str);
+                    outsubstr(cw, (char *) str, i, fudge);
+                    cw->curx += i;
+                    str += i;
+                    if (*str)
+                        amii_scrollmsg(w, cw);
+                    amii_cl_end(cw, cw->curx);
                     continue;
                 }
 
@@ -141,12 +155,6 @@ const char *str;
                     p++;
                 str = p;
 
-#if 0
-		if( str != ostr ) {
-		    outsubstr( cw, "+", 1, fudge );
-		    cw->curx+=2;
-		}
-#endif
                 if (*str)
                     amii_scrollmsg(w, cw);
                 amii_cl_end(cw, cw->curx);
@@ -170,14 +178,9 @@ const char *str;
         }
         cw->wflags &= ~FLMSG_FIRST;
         len = 0;
-        if (scrollmsg) {
-            totalvis = CountLines(window);
-            SetPropInfo(w, &MsgScroll,
-                        (w->Height - w->BorderTop - w->BorderBottom)
-                            / w->RPort->TxHeight,
-                        totalvis, totalvis);
-        }
-        i = strlen(toplines + SOFF);
+        if (scrollmsg)
+            amii_msgscroll_dirty = 1;
+        i = strlen(gt.toplines + SOFF);
         cw->maxcol = max(cw->maxcol, i);
         cw->vwy = cw->maxrow;
         break;
@@ -186,12 +189,15 @@ const char *str;
         if (cw->data[cw->cury] == NULL)
             panic("NULL pointer for status window");
         ob = &cw->data[cw->cury][j = cw->curx];
-        if (context.botlx)
+        if (disp.botlx)
             *ob = 0;
 
         /* Display when beam at top to avoid flicker... */
         WaitTOF();
-        Text(w->RPort, (char *) str, strlen((char *) str));
+        {   int slen = strlen((char *) str);
+            if (slen > cw->cols) slen = cw->cols;
+            Text(w->RPort, (char *) str, slen);
+        }
         if (cw->cols > strlen(str))
             TextSpaces(w->RPort, cw->cols - strlen(str));
 
@@ -211,6 +217,7 @@ const char *str;
                 TextSpaces(w->RPort, cw->cols);
                 cw->cury--;
             }
+            wrapping = 0;
         }
         amii_curs(window, cw->curx + 1, cw->cury);
         Text(w->RPort, (char *) str, strlen((char *) str));
@@ -280,10 +287,33 @@ const char *str;
     }
 }
 
+/* The message scroll gadget is not refreshed per putstr; the dirty
+ * flag defers the CountLines/SetPropInfo work to the next input wait.
+ */
+int amii_msgscroll_dirty = 0;
+
 void
-amii_scrollmsg(w, cw)
-register struct Window *w;
-register struct amii_WinDesc *cw;
+amii_flush_msgscroll(void)
+{
+    struct amii_WinDesc *cw;
+    struct Window *w;
+    int totalvis;
+
+    if (!amii_msgscroll_dirty)
+        return;
+    amii_msgscroll_dirty = 0;
+    if (!scrollmsg || WIN_MESSAGE == WIN_ERR
+        || (cw = amii_wins[WIN_MESSAGE]) == NULL || (w = cw->win) == NULL)
+        return;
+    totalvis = CountLines(WIN_MESSAGE);
+    SetPropInfo(w, &MsgScroll,
+                (w->Height - w->BorderTop - w->BorderBottom)
+                    / w->RPort->TxHeight,
+                totalvis, totalvis);
+}
+
+void
+amii_scrollmsg(struct Window *w, struct amii_WinDesc *cw)
 {
     int bottom, wheight;
 
@@ -306,8 +336,7 @@ register struct amii_WinDesc *cw;
 }
 
 int
-amii_msgborder(w)
-struct Window *w;
+amii_msgborder(struct Window *w)
 {
     register int bottom;
 
@@ -320,8 +349,7 @@ struct Window *w;
 }
 
 void
-outmore(cw)
-register struct amii_WinDesc *cw;
+outmore(struct amii_WinDesc *cw)
 {
     struct Window *w = cw->win;
 
@@ -354,11 +382,7 @@ register struct amii_WinDesc *cw;
 }
 
 void
-outsubstr(cw, str, len, fudge)
-register struct amii_WinDesc *cw;
-char *str;
-int len;
-int fudge;
+outsubstr(struct amii_WinDesc *cw, char *str, int len, int fudge)
 {
     struct Window *w = cw->win;
 
@@ -382,10 +406,7 @@ int fudge;
 /* Put a graphics character onto the screen */
 
 void
-amii_putsym(st, i, y, c)
-winid st;
-int i, y;
-CHAR_P c;
+amii_putsym(winid st, int i, int y, CHAR_P c)
 {
     amii_curs(st, i, y);
     Text(amii_wins[st]->win->RPort, &c, 1);
@@ -394,8 +415,7 @@ CHAR_P c;
 /* Add to the last line in the message window */
 
 void
-amii_addtopl(s)
-const char *s;
+amii_addtopl(const char *s)
 {
     register struct amii_WinDesc *cw = amii_wins[WIN_MESSAGE];
 
@@ -408,9 +428,7 @@ const char *s;
 }
 
 void
-TextSpaces(rp, nr)
-struct RastPort *rp;
-int nr;
+TextSpaces(struct RastPort *rp, int nr)
 {
     if (nr < 1)
         return;
@@ -424,7 +442,7 @@ int nr;
 }
 
 void
-amii_remember_topl()
+amii_remember_topl(void)
 {
     /* ignore for now.  I think this will be done automatically by
      * the code writing to the message window, but I could be wrong.
@@ -432,16 +450,19 @@ amii_remember_topl()
 }
 
 int
-amii_doprev_message()
+amii_doprev_message(void)
 {
     struct amii_WinDesc *cw;
     struct Window *w;
     char *str;
 
+
     if (WIN_MESSAGE == WIN_ERR || (cw = amii_wins[WIN_MESSAGE]) == NULL
         || (w = cw->win) == NULL) {
         panic(winpanicstr, WIN_MESSAGE, "doprev_message");
     }
+
+    amii_flush_msgscroll();
 
     /* When an interlaced/tall screen is in use, the scroll bar will be there
      */
@@ -489,4 +510,303 @@ amii_doprev_message()
     cw->curx = cw->cols + 1;
 
     return (0);
+}
+
+/* Native status renderer: per-field color/attrs from the core's
+ * STATUS_HILITES rules, modeled on sys/mac68k/macstat.c.
+ */
+
+extern const char *status_fieldfmt[MAXBLSTATS];
+extern const char *status_fieldnm[MAXBLSTATS];
+extern char *status_vals[MAXBLSTATS];
+extern boolean status_activefields[MAXBLSTATS];
+extern int foreg[AMII_MAXCOLORS], backg[AMII_MAXCOLORS];
+
+static int stat_inited = 0;
+static int stat_colors[MAXBLSTATS];
+static unsigned long stat_cond_bits = 0UL;
+static unsigned long *stat_colormasks = (unsigned long *) 0;
+static int stat_hpbar_percent = 0, stat_hpbar_crit = 0;
+
+static void amii_status_redraw(void);
+static void stat_draw_str(struct RastPort *, const char *, int);
+static void stat_draw_hpbar(struct RastPort *);
+static void stat_draw_conds(struct RastPort *);
+static int stat_condcolor(unsigned long, unsigned long *);
+static int stat_condattr(unsigned long, unsigned long *);
+
+/* same two-line layout as genl_status_update's default fieldorder */
+static const enum statusfields stat_fieldorder[2][15] = {
+    { BL_TITLE, BL_STR, BL_DX, BL_CO, BL_IN, BL_WI, BL_CH, BL_ALIGN,
+      BL_SCORE, BL_FLUSH, BL_FLUSH, BL_FLUSH, BL_FLUSH, BL_FLUSH,
+      BL_FLUSH },
+    { BL_LEVELDESC, BL_GOLD, BL_HP, BL_HPMAX, BL_ENE, BL_ENEMAX, BL_AC,
+      BL_XP, BL_EXP, BL_HD, BL_TIME, BL_HUNGER, BL_CAP, BL_CONDITION,
+      BL_FLUSH },
+};
+
+/* NetHack CLR_* to AMIV pen (amiv_init_map order in winami.c) */
+static const int amiv_color_pen[CLR_MAX] = {
+    C_BLACK,    /* CLR_BLACK */
+    7,          /* CLR_RED */
+    5,          /* CLR_GREEN */
+    11,         /* CLR_BROWN */
+    4,          /* CLR_BLUE */
+    10,         /* CLR_MAGENTA */
+    2,          /* CLR_CYAN */
+    6,          /* CLR_GRAY */
+    1,          /* NO_COLOR */
+    3,          /* CLR_ORANGE */
+    8,          /* CLR_BRIGHT_GREEN */
+    9,          /* CLR_YELLOW */
+    4,          /* CLR_BRIGHT_BLUE */
+    10,         /* CLR_BRIGHT_MAGENTA */
+    2,          /* CLR_BRIGHT_CYAN */
+    1,          /* CLR_WHITE */
+};
+
+/* map a NetHack color to fg/bg pens; leaves *fgp/*bgp (the caller's
+   defaults) alone for NO_COLOR or out-of-range */
+void
+amii_pens_for_color(int color, int *fgp, int *bgp)
+{
+    if (color < 0 || color >= CLR_MAX || color == NO_COLOR)
+        return;
+    if (WINVERS_AMIV) {
+        *fgp = amiv_color_pen[color];
+    } else {
+        /* 16 colors into 8 pens via the map display's fg/bg trick */
+        *fgp = foreg[color];
+        *bgp = backg[color];
+    }
+}
+
+void
+amii_status_init(void)
+{
+    int i;
+
+    for (i = 0; i < MAXBLSTATS; ++i)
+        stat_colors[i] = NO_COLOR;
+    stat_cond_bits = 0UL;
+    stat_colormasks = (unsigned long *) 0;
+    genl_status_init();
+    stat_inited = 1;
+}
+
+void
+amii_status_finish(void)
+{
+    stat_inited = 0;
+    genl_status_finish();
+}
+
+void
+amii_status_enablefield(
+    int fieldidx, const char *nm, const char *fmt, boolean enable)
+{
+    genl_status_enablefield(fieldidx, nm, fmt, enable);
+}
+
+void
+amii_status_update(
+    int idx, genericptr_t ptr, int chg UNUSED, int percent,
+    int color, unsigned long *colormasks)
+{
+    char *text = (char *) ptr;
+
+    if (idx == BL_FLUSH || idx == BL_RESET) {
+        amii_status_redraw();
+        return;
+    }
+    if (idx < 0 || idx >= MAXBLSTATS || !status_activefields[idx]
+        || !status_vals[idx])
+        return;
+    stat_colors[idx] = color;
+    if (idx == BL_HP && iflags.wc2_hitpointbar) {
+        stat_hpbar_percent = percent;
+        stat_hpbar_crit = critically_low_hp(TRUE) ? 1 : 0;
+        stat_colors[BL_TITLE] = (color & 0x00ff)
+                                | ((HL_INVERSE
+                                    | (stat_hpbar_crit ? HL_BLINK : 0))
+                                   << 8);
+    }
+    if (idx == BL_CONDITION) {
+        stat_cond_bits = ptr ? *(unsigned long *) ptr : 0UL;
+        stat_colormasks = colormasks;
+    } else if (idx == BL_GOLD) {
+        /* gold arrives glyph-encoded; decode to the symset's symbol */
+        status_vals[BL_GOLD][0] = ' ';
+        (void) decode_mixed(&status_vals[BL_GOLD][1], text ? text : "");
+    } else {
+        Snprintf(status_vals[idx], MAXCO,
+                 status_fieldfmt[idx] ? status_fieldfmt[idx] : "%s",
+                 text ? text : "");
+    }
+}
+
+static void
+amii_status_redraw(void)
+{
+    struct amii_WinDesc *cw;
+    struct Window *w;
+    struct RastPort *rp;
+    int line, i, right;
+
+    if (!stat_inited || WIN_STATUS == WIN_ERR
+        || (cw = amii_wins[WIN_STATUS]) == NULL || (w = cw->win) == NULL)
+        return;
+
+    rp = w->RPort;
+    right = w->Width - w->BorderRight;
+    WaitTOF();
+    SetDrMd(rp, JAM2);
+    for (line = 0; line < 2; line++) {
+        Move(rp, w->BorderLeft + 2,
+             (line * (rp->TxHeight + 1)) + w->BorderTop + rp->TxBaseline
+                 + 1);
+        for (i = 0; stat_fieldorder[line][i] != BL_FLUSH; i++) {
+            enum statusfields f = stat_fieldorder[line][i];
+
+            if (!status_activefields[f])
+                continue;
+            if (f == BL_CONDITION)
+                stat_draw_conds(rp);
+            else if (f == BL_TITLE && iflags.wc2_hitpointbar)
+                stat_draw_hpbar(rp);
+            else if (status_vals[f] && *status_vals[f])
+                stat_draw_str(rp, status_vals[f], stat_colors[f]);
+        }
+        SetAPen(rp, amii_statAPen);
+        SetBPen(rp, amii_statBPen);
+        if (rp->cp_x < right)
+            TextSpaces(rp, (right - rp->cp_x) / rp->TxWidth + 1);
+    }
+}
+
+/* "[title]" with the leading hpbar_percent portion of title drawn in
+   BL_TITLE's packed color/HL_INVERSE, per the tty hitpointbar layout */
+static void
+stat_draw_hpbar(struct RastPort *rp)
+{
+    char bar[30 + 1], *bar2 = (char *) 0, savedch = '\0';
+    int bar_pos, bar_len;
+
+    Sprintf(bar, "%-30.30s",
+            status_vals[BL_TITLE] ? status_vals[BL_TITLE] : "");
+    if (stat_hpbar_crit)
+        repad_with_dashes(bar);
+    bar_len = (int) strlen(bar);
+    if (stat_hpbar_percent < 100) {
+        bar_pos = (bar_len * stat_hpbar_percent) / 100;
+        if (bar_pos < 1 && stat_hpbar_percent > 0)
+            bar_pos = 1;
+        if (bar_pos >= bar_len)
+            bar_pos = bar_len - 1;
+        bar2 = &bar[bar_pos];
+        savedch = *bar2;
+        *bar2 = '\0';
+    }
+    stat_draw_str(rp, "[", NO_COLOR);
+    if (*bar)
+        stat_draw_str(rp, bar, stat_colors[BL_TITLE]);
+    if (bar2) {
+        *bar2 = savedch;
+        stat_draw_str(rp, bar2, NO_COLOR);
+    }
+    stat_draw_str(rp, "]", NO_COLOR);
+}
+
+/* draw one field at the pen, styled from the packed CLR_|(HL_<<8) */
+static void
+stat_draw_str(struct RastPort *rp, const char *str, int packed)
+{
+    int color = packed & 0x00ff;
+    int attr = (packed >> 8) & 0x00ff;
+    int fg = amii_statAPen, bg = amii_statBPen, t;
+    ULONG style = FS_NORMAL;
+
+    amii_pens_for_color(color, &fg, &bg);
+    if (attr & HL_INVERSE) {
+        t = fg;
+        fg = bg;
+        bg = t;
+    }
+    if (attr & HL_BOLD)
+        style |= FSF_BOLD;
+    if (attr & HL_ULINE)
+        style |= FSF_UNDERLINED;
+    if (attr & HL_ITALIC)
+        style |= FSF_ITALIC;
+
+    SetAPen(rp, fg);
+    SetBPen(rp, bg);
+    if (style != FS_NORMAL)
+        SetSoftStyle(rp, style, AskSoftStyle(rp));
+    Text(rp, (char *) str, strlen(str));
+    if (style != FS_NORMAL)
+        SetSoftStyle(rp, FS_NORMAL, AskSoftStyle(rp));
+}
+
+static void
+stat_draw_conds(struct RastPort *rp)
+{
+    int i, k, color, attr, packed;
+    char buf[32];
+
+    for (k = 0; k < CONDITION_COUNT; k++) {
+        i = cond_idx[k];
+        if (!(stat_cond_bits & (unsigned long) conditions[i].mask))
+            continue;
+        color = stat_condcolor((unsigned long) conditions[i].mask,
+                               stat_colormasks);
+        attr = stat_condattr((unsigned long) conditions[i].mask,
+                             stat_colormasks);
+        packed = (color & 0x00ff) | (attr << 8);
+        Sprintf(buf, " %s", conditions[i].text[0]);
+        stat_draw_str(rp, buf, packed);
+    }
+}
+
+static int
+stat_condcolor(unsigned long bm, unsigned long *bmarray)
+{
+    int i;
+
+    if (bm && bmarray)
+        for (i = 0; i < CLR_MAX; ++i)
+            if ((bmarray[i] & bm) != 0)
+                return i;
+    return NO_COLOR;
+}
+
+static int
+stat_condattr(unsigned long bm, unsigned long *bmarray)
+{
+    int i, attr = 0;
+
+    if (bm && bmarray)
+        for (i = HL_ATTCLR_BOLD; i < BL_ATTCLR_MAX; ++i)
+            if ((bmarray[i] & bm) != 0)
+                switch (i) {
+                case HL_ATTCLR_BOLD:
+                    attr |= HL_BOLD;
+                    break;
+                case HL_ATTCLR_DIM:
+                    attr |= HL_DIM;
+                    break;
+                case HL_ATTCLR_ITALIC:
+                    attr |= HL_ITALIC;
+                    break;
+                case HL_ATTCLR_ULINE:
+                    attr |= HL_ULINE;
+                    break;
+                case HL_ATTCLR_BLINK:
+                    attr |= HL_BLINK;
+                    break;
+                case HL_ATTCLR_INVERSE:
+                    attr |= HL_INVERSE;
+                    break;
+                }
+    return attr;
 }

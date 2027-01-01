@@ -1,14 +1,18 @@
-/* NetHack 3.6  winweb.c - window port for a browser front end */
+/* NetHack 5.0  winweb.c - window port for a browser front end */
 /* nethack-iso, 2026.  NetHack may be freely redistributed.  See license for details. */
 
 /*
- * The game itself is the unmodified 3.6.7 core compiled to WebAssembly.
+ * The game itself is the unmodified 5.0.1 core compiled to WebAssembly.
  * This file implements struct window_procs by forwarding to a JavaScript
  * object, Module.nh.  Calls that wait for the player are EM_ASYNC_JS, so
  * Asyncify suspends the C stack until the page answers.
  *
  * Nothing here changes game rules, and nothing the hero could not know is
- * handed to the page: see web_sync_map().
+ * handed to the page: see sync_map().
+ *
+ * The page numbers map symbols, glyphs and status conditions in its own
+ * compact way (enum page_cmap, page_glyph(), page_cond[] below), which is
+ * independent of the core's numbering.
  */
 
 #include "hack.h"
@@ -98,8 +102,8 @@ EM_JS(void, js_rip, (const char *name, int gold, const char *killer, int year), 
     Module.nh.rip(UTF8ToString(name), gold, UTF8ToString(killer), year);
 });
 EM_JS(void, js_def_layout, (int *p, int n), { Module.nh.glyphLayout(Array.from(HEAP32.subarray(p >> 2, (p >> 2) + n))); });
-EM_JS(void, js_def_mon, (int i, const char *name, int cls, int color, int size, int f1, int f2, int lvl), {
-    Module.nh.defMon(i, UTF8ToString(name), cls, color, size, f1 >>> 0, f2 >>> 0, lvl);
+EM_JS(void, js_def_mon, (int i, const char *name, int cls, int color, int size, int f1, int f2, int lvl, const char *male, const char *fem), {
+    Module.nh.defMon(i, UTF8ToString(name), cls, color, size, f1 >>> 0, f2 >>> 0, lvl, UTF8ToString(male), UTF8ToString(fem));
 });
 EM_JS(void, js_def_obj, (int i, const char *name, const char *descr, int cls, int color, int mat, int skill), {
     Module.nh.defObj(i, UTF8ToString(name), descr ? UTF8ToString(descr) : "", cls, color, mat, skill);
@@ -133,6 +137,7 @@ struct webcell {
 #define CF_TAME 0x10
 #define CF_HERO 0x20
 #define CF_HORIZ 0x40 /* door or drawbridge spans a horizontal wall */
+#define CF_FEMALE 0x80
 
 static struct webcell cells[ROWNO][COLNO];
 static int gbuf_web[ROWNO][COLNO]; /* last print_glyph() per location */
@@ -143,35 +148,127 @@ static int last_ckpt_dnum = -1, last_ckpt_dlev = -1;
 static long last_ckpt_move = -1L;
 
 
+/* map symbols as the page knows them: the first 65 and the effects after them
+   keep the order they had in NetHack 3.6, later additions follow */
+enum page_cmap {
+    PC_stone = 0, PC_vwall = 1, PC_ndoor = 12, PC_room = 19, PC_darkroom = 20, PC_corr = 21, PC_litcorr = 22,
+    PC_upstair = 23, PC_altar = 27, PC_grave = 28, PC_pool = 32, PC_ice = 33, PC_lava = 34, PC_vodbridge = 35,
+    PC_air = 39, PC_cloud = 40, PC_water = 41, PC_arrow_trap = 42, PC_vbeam = 65, PC_digbeam = 69, PC_goodpos = 78,
+    PC_engroom = 79, PC_engrcorr, PC_lavawall, PC_brupstair, PC_brdnstair, PC_brupladder, PC_brdnladder,
+    PC_trapped_door, PC_trapped_chest, PC_CMAPS
+};
+
+static int
+page_cmap(int c)
+{
+    if (c < S_engroom)
+        return c; /* stone, walls, doors, bars, tree, floor */
+    if (c == S_engroom)
+        return PC_engroom;
+    if (c == S_engrcorr)
+        return PC_engrcorr;
+    if (c == S_corr || c == S_litcorr)
+        return PC_corr + (c - S_corr);
+    if (c >= S_upstair && c <= S_dnladder)
+        return PC_upstair + (c - S_upstair);
+    if (c >= S_brupstair && c <= S_brdnladder)
+        return PC_brupstair + (c - S_brupstair);
+    if (c >= S_altar && c <= S_lava)
+        return PC_altar + (c - S_altar);
+    if (c == S_lavawall)
+        return PC_lavawall;
+    if (c >= S_vodbridge && c <= S_water)
+        return PC_vodbridge + (c - S_vodbridge);
+    if (c == S_trapped_door)
+        return PC_trapped_door;
+    if (c == S_trapped_chest)
+        return PC_trapped_chest;
+    if (c >= S_arrow_trap && c <= S_vibrating_square)
+        return PC_arrow_trap + (c - S_arrow_trap);
+    if (c >= S_vbeam && c <= S_goodpos)
+        return PC_vbeam + (c - S_vbeam);
+    return PC_stone;
+}
+
+/* glyph ranges as the page knows them; sexes and branch specific walls are
+   folded together */
+enum page_offsets {
+    PG_MON = 0, PG_PET = PG_MON + NUMMONS, PG_INVIS = PG_PET + NUMMONS, PG_DETECT = PG_INVIS + 1,
+    PG_BODY = PG_DETECT + NUMMONS, PG_RIDDEN = PG_BODY + NUMMONS, PG_OBJ = PG_RIDDEN + NUMMONS,
+    PG_CMAP = PG_OBJ + NUM_OBJECTS, PG_EXPL = PG_CMAP + PC_CMAPS, PG_ZAP = PG_EXPL + 7 * MAXEXPCHARS,
+    PG_SWALLOW = PG_ZAP + NUM_ZAP * 4, PG_WARNING = PG_SWALLOW + NUMMONS * 8,
+    PG_STATUE = PG_WARNING + WARNCOUNT, PG_MAX = PG_STATUE + NUMMONS
+};
+
+/* returns the page's number, or -1; *fl gets CF_PILE and CF_FEMALE */
+static int
+page_glyph(int g, int *fl)
+{
+    int i, dummy;
+    static const struct { int off, count, page, sex; } ranges[] = {
+        { GLYPH_MON_MALE_OFF, NUMMONS, PG_MON, 0 }, { GLYPH_MON_FEM_OFF, NUMMONS, PG_MON, CF_FEMALE },
+        { GLYPH_PET_MALE_OFF, NUMMONS, PG_PET, 0 }, { GLYPH_PET_FEM_OFF, NUMMONS, PG_PET, CF_FEMALE },
+        { GLYPH_INVIS_OFF, 1, PG_INVIS, 0 },
+        { GLYPH_DETECT_MALE_OFF, NUMMONS, PG_DETECT, 0 }, { GLYPH_DETECT_FEM_OFF, NUMMONS, PG_DETECT, CF_FEMALE },
+        { GLYPH_BODY_OFF, NUMMONS, PG_BODY, 0 },
+        { GLYPH_RIDDEN_MALE_OFF, NUMMONS, PG_RIDDEN, 0 }, { GLYPH_RIDDEN_FEM_OFF, NUMMONS, PG_RIDDEN, CF_FEMALE },
+        { GLYPH_OBJ_OFF, NUM_OBJECTS, PG_OBJ, 0 },
+        { GLYPH_ZAP_OFF, NUM_ZAP * 4, PG_ZAP, 0 },
+        { GLYPH_SWALLOW_OFF, NUMMONS * 8, PG_SWALLOW, 0 },
+        { GLYPH_EXPLODE_OFF, 7 * MAXEXPCHARS, PG_EXPL, 0 },
+        { GLYPH_WARNING_OFF, WARNCOUNT, PG_WARNING, 0 },
+        { GLYPH_STATUE_MALE_OFF, NUMMONS, PG_STATUE, 0 }, { GLYPH_STATUE_FEM_OFF, NUMMONS, PG_STATUE, CF_FEMALE },
+        { GLYPH_OBJ_PILETOP_OFF, NUM_OBJECTS, PG_OBJ, CF_PILE },
+        { GLYPH_BODY_PILETOP_OFF, NUMMONS, PG_BODY, CF_PILE },
+        { GLYPH_STATUE_MALE_PILETOP_OFF, NUMMONS, PG_STATUE, CF_PILE },
+        { GLYPH_STATUE_FEM_PILETOP_OFF, NUMMONS, PG_STATUE, CF_PILE | CF_FEMALE },
+    };
+
+    if (!fl)
+        fl = &dummy;
+    for (i = 0; i < SIZE(ranges); i++)
+        if (g >= ranges[i].off && g < ranges[i].off + ranges[i].count) {
+            *fl |= ranges[i].sex;
+            return ranges[i].page + (g - ranges[i].off);
+        }
+    if (glyph_is_cmap(g)) /* this macro's range includes the zaps, done above */
+        return PG_CMAP + page_cmap(glyph_to_cmap(g));
+    if (g == GLYPH_UNEXPLORED || g == GLYPH_NOTHING)
+        return PG_CMAP + PC_stone;
+    return -1;
+}
+
 /* monster, object and symbol tables; object appearances are shuffled per
    game, so this has to wait until the game has been started or restored */
 static void
-send_defs()
+send_defs(void)
 {
     int i;
-    int lay[] = { NUMMONS, NUM_OBJECTS, GLYPH_MON_OFF, GLYPH_PET_OFF, GLYPH_INVIS_OFF, GLYPH_DETECT_OFF,
-                  GLYPH_BODY_OFF, GLYPH_RIDDEN_OFF, GLYPH_OBJ_OFF, GLYPH_CMAP_OFF, GLYPH_EXPLODE_OFF,
-                  GLYPH_ZAP_OFF, GLYPH_SWALLOW_OFF, GLYPH_WARNING_OFF, GLYPH_STATUE_OFF, MAX_GLYPH,
+    int lay[] = { NUMMONS, NUM_OBJECTS, PG_MON, PG_PET, PG_INVIS, PG_DETECT, PG_BODY, PG_RIDDEN, PG_OBJ,
+                  PG_CMAP, PG_EXPL, PG_ZAP, PG_SWALLOW, PG_WARNING, PG_STATUE, PG_MAX,
                   CORPSE, STATUE, BOULDER, GOLD_PIECE };
 
     js_def_layout(lay, SIZE(lay));
     for (i = 0; i < NUMMONS; i++)
-        js_def_mon(i, mons[i].mname, mons[i].mlet, mons[i].mcolor, mons[i].msize, (int) mons[i].mflags1,
-                   (int) mons[i].mflags2, mons[i].mlevel);
+        js_def_mon(i, pmname(&mons[i], NEUTRAL), mons[i].mlet, mons[i].mcolor, mons[i].msize,
+                   (int) mons[i].mflags1, (int) mons[i].mflags2, mons[i].mlevel, pmname(&mons[i], MALE),
+                   pmname(&mons[i], FEMALE));
     for (i = 0; i < NUM_OBJECTS; i++) {
         const char *nm = OBJ_NAME(objects[i]), *ds = OBJ_DESCR(objects[i]);
 
         /* an unidentified type is known to the page by appearance only */
-        js_def_obj(i, (ds && !objects[i].oc_name_known) ? "" : (nm ? nm : ""), ds, objects[i].oc_class,
+        js_def_obj(i, (ds && !objects[i].oc_name_known) ? "" : (nm ? nm : ""), ds ? ds : "", objects[i].oc_class,
                    objects[i].oc_color, objects[i].oc_material, objects[i].oc_skill);
     }
-    for (i = 0; i < MAXPCHARS; i++)
-        js_def_cmap(i, defsyms[i].explanation, defsyms[i].color);
+    /* index 0 comes last: several core symbols share the page's "stone" */
+    for (i = MAXPCHARS - 1; i >= 0; i--)
+        if (i == S_stone || page_cmap(i) != PC_stone)
+            js_def_cmap(page_cmap(i), defsyms[i].explanation, defsyms[i].color);
     defs_sent = TRUE;
 }
 
 static void
-send_level()
+send_level(void)
 {
     int f = 0;
 
@@ -191,16 +288,16 @@ send_level()
     if (Is_waterlevel(&u.uz)) f |= 0x2000;
     if (Is_firelevel(&u.uz)) f |= 0x4000;
     if (Is_earthlevel(&u.uz)) f |= 0x8000;
-    if (level.flags.arboreal) f |= 0x10000;
+    if (svl.level.flags.arboreal) f |= 0x10000;
     if (Underwater) f |= 0x20000;
     if (u.uswallow) f |= 0x40000;
     if (Blind) f |= 0x80000;
     if (Hallucination) f |= 0x100000;
-    js_level(u.uz.dnum, u.uz.dlevel, depth(&u.uz), f, dungeons[u.uz.dnum].dname);
+    js_level(u.uz.dnum, u.uz.dlevel, depth(&u.uz), f, svd.dungeons[u.uz.dnum].dname);
 }
 
 static void
-send_hero()
+send_hero(void)
 {
     int st = 0;
 
@@ -208,7 +305,7 @@ send_hero()
     if (Invis) st |= 2;
     if (u.usteed) st |= 4;
     if (u.utrap) st |= 8;
-    if (u.usleep || (multi < 0 && !u.uinvulnerable)) st |= 16;
+    if (u.usleep || (gm.multi < 0 && !u.uinvulnerable)) st |= 16;
     if (u.uinvulnerable) st |= 32;
     js_hero(flags.initrole, flags.initrace, flags.female, Upolyd ? u.umonnum : -1,
             uwep ? uwep->otyp : -1, uarms ? uarms->otyp : -1, uarmh ? uarmh->otyp : -1,
@@ -222,7 +319,7 @@ send_hero()
  * (The #terrain command gives the player the same information.)
  */
 static void
-sync_map()
+sync_map(void)
 {
     int x, y;
 
@@ -239,61 +336,61 @@ sync_map()
     for (y = 0; y < ROWNO; y++)
         for (x = 1; x < COLNO; x++) {
             struct webcell *c = &cells[y][x];
-            int g = gbuf_web[y][x], cm = glyph_is_cmap(g) ? glyph_to_cmap(g) : -1;
+            int g = gbuf_web[y][x], cm = glyph_is_cmap(g) ? glyph_to_cmap(g) : -1, r = levl[x][y].glyph;
             boolean see = !u.uswallow && cansee(x, y);
             struct monst *m;
 
-            c->glyph = g;
             c->under = -1;
             c->id = 0;
             c->flags = see ? CF_SEE : 0;
+            c->glyph = page_glyph(g, &c->flags);
             if (cm >= 0 && cm <= S_water) {
-                known_bg[y][x] = cm;
+                known_bg[y][x] = page_cmap(cm);
             } else if (see) {
                 int b = back_to_glyph(x, y);
 
-                known_bg[y][x] = glyph_is_cmap(b) ? glyph_to_cmap(b) : -1;
-            } else if (known_bg[y][x] <= S_stone && levl[x][y].seenv && !u.uswallow) {
+                known_bg[y][x] = glyph_is_cmap(b) ? page_cmap(glyph_to_cmap(b)) : -1;
+            } else if (known_bg[y][x] <= PC_stone && levl[x][y].seenv && !u.uswallow) {
                 /* only on entering a remembered level */
-                switch (lastseentyp[x][y]) {
+                switch (svl.lastseentyp[x][y]) {
                 case STONE: case SCORR:
                     break;
                 case CORR:
-                    known_bg[y][x] = S_corr;
+                    known_bg[y][x] = PC_corr;
                     break;
                 case DOOR:
-                    known_bg[y][x] = S_ndoor;
+                    known_bg[y][x] = PC_ndoor;
                     break;
                 case STAIRS: case LADDER: case FOUNTAIN: case ALTAR: case THRONE:
-                case SINK: case GRAVE: case ICE: case LAVAPOOL: case POOL: case MOAT:
+                case SINK: case GRAVE: case ICE: case LAVAPOOL: case LAVAWALL: case POOL: case MOAT:
                 case AIR: case CLOUD: case WATER: case TREE: {
                     int b = back_to_glyph(x, y);
 
-                    if (levl[x][y].typ == lastseentyp[x][y] && glyph_is_cmap(b)) {
-                        known_bg[y][x] = glyph_to_cmap(b);
+                    if (levl[x][y].typ == svl.lastseentyp[x][y] && glyph_is_cmap(b)) {
+                        known_bg[y][x] = page_cmap(glyph_to_cmap(b));
                         break;
                     }
                 } /*FALLTHRU*/
                 default:
-                    if (lastseentyp[x][y] >= ROOM)
-                        known_bg[y][x] = S_darkroom;
+                    if (svl.lastseentyp[x][y] >= ROOM)
+                        known_bg[y][x] = PC_darkroom;
                     break;
                 }
             }
+            /* a remembered engraving that something stands on */
+            if (cm < 0 && glyph_is_cmap(r) && is_cmap_engraving(glyph_to_cmap(r)))
+                known_bg[y][x] = page_cmap(glyph_to_cmap(r));
             c->bg = known_bg[y][x];
-            if (c->bg >= 0 && (is_cmap_door(c->bg) || c->bg == S_ndoor || is_cmap_drawbridge(c->bg))
+            if (((c->bg >= PC_ndoor && c->bg < PC_ndoor + 5) || (c->bg >= PC_vodbridge && c->bg < PC_air))
                 && levl[x][y].horizontal)
                 c->flags |= CF_HORIZ;
             if (see && levl[x][y].lit)
                 c->flags |= CF_LIT;
-            if ((g == objnum_to_glyph(BOULDER) || glyph_is_object(g)) && see && OBJ_AT(x, y)
-                && level.objects[x][y]->nexthere)
+            if (glyph_is_object(g) && see && OBJ_AT(x, y) && svl.level.objects[x][y]->nexthere)
                 c->flags |= CF_PILE;
             if (glyph_is_monster(g) || glyph_is_invisible(g) || glyph_is_warning(g)) {
-                int r = levl[x][y].glyph;
-
                 if (glyph_is_object(r) || (glyph_is_cmap(r) && is_cmap_trap(glyph_to_cmap(r))))
-                    c->under = r;
+                    c->under = page_glyph(r, (int *) 0);
             }
             if (x == u.ux && y == u.uy && !u.uswallow) {
                 if (glyph_is_monster(g))
@@ -313,15 +410,15 @@ sync_map()
 }
 
 static void
-send_inventory()
+send_inventory(void)
 {
     struct obj *o;
 
     if (!program_state.something_worth_saving)
         return;
     js_inv(-1, "", 0, 0, 0, 0);
-    for (o = invent; o; o = o->nobj)
-        js_inv(o->invlet, doname(o), obj_to_glyph(o, rn2_on_display_rng), o->oclass, (int) o->owornmask,
+    for (o = gi.invent; o; o = o->nobj)
+        js_inv(o->invlet, doname(o), page_glyph(obj_to_glyph(o, rn2_on_display_rng), (int *) 0), o->oclass, (int) o->owornmask,
                (int) o->quan);
     js_inv(0, "", 0, 0, 0, 0);
 }
@@ -330,7 +427,7 @@ static boolean inv_dirty = TRUE;
 
 /* everything the page needs before the player is asked for something */
 static void
-sync_all()
+sync_all(void)
 {
     sync_map();
     if (inv_dirty && program_state.something_worth_saving) {
@@ -343,7 +440,7 @@ sync_all()
 
 /* like the checkpoint made on each level change, but on demand */
 static void
-checkpoint()
+checkpoint(void)
 {
     if (!flags.ins_chkpt || !program_state.something_worth_saving || program_state.gameover || u.uhp < 1)
         return;
@@ -358,7 +455,7 @@ checkpoint()
         change_luck(1);
     if (flags.friday13)
         change_luck(-1);
-    last_ckpt_move = moves;
+    last_ckpt_move = svm.moves;
     last_ckpt_dnum = u.uz.dnum;
     last_ckpt_dlev = u.uz.dlevel;
     js_persist();
@@ -366,9 +463,9 @@ checkpoint()
 
 /* called by moveloop() just before it asks for a command */
 void
-web_before_command()
+web_before_command(void)
 {
-    if (last_ckpt_move < 0L || moves >= last_ckpt_move + 8L || moves < last_ckpt_move
+    if (last_ckpt_move < 0L || svm.moves >= last_ckpt_move + 8L || svm.moves < last_ckpt_move
         || u.uz.dnum != last_ckpt_dnum || u.uz.dlevel != last_ckpt_dlev)
         checkpoint();
 }
@@ -408,28 +505,26 @@ error(const char *fmt, ...)
 }
 
 void
-introff()
+introff(void)
 {
 }
 
 void
-intron()
+intron(void)
 {
 }
 
 int
-dosuspend()
+dosuspend(void)
 {
     Norep("Suspend command not available.");
-    return 0;
+    return ECMD_OK;
 }
 
 /* --------------------------------------------------------- window_procs */
 
 static void
-web_init_nhwindows(argcp, argv)
-int *argcp;
-char **argv;
+web_init_nhwindows(int *argcp, char **argv)
 {
     int i;
 
@@ -441,7 +536,7 @@ char **argv;
 }
 
 static void
-web_player_selection()
+web_player_selection(void)
 {
     int r, rc, g, a, pick;
 
@@ -473,33 +568,30 @@ web_player_selection()
 }
 
 static void
-web_askname()
+web_askname(void)
 {
-    js_askname(plname, PL_NSIZ);
+    js_askname(svp.plname, PL_NSIZ);
 }
 
 static void
-web_noop()
+web_noop(void)
 {
 }
 
 static void
-web_exit_nhwindows(str)
-const char *str;
+web_exit_nhwindows(const char *str)
 {
     js_exit(str);
     js_persist();
 }
 
 static void
-web_suspend_nhwindows(str)
-const char *str;
+web_suspend_nhwindows(const char *str)
 {
 }
 
 static winid
-web_create_nhwindow(type)
-int type;
+web_create_nhwindow(int type)
 {
     int i;
 
@@ -515,8 +607,7 @@ int type;
 }
 
 static void
-web_clear_nhwindow(win)
-winid win;
+web_clear_nhwindow(winid win)
 {
     int x, y;
 
@@ -525,16 +616,14 @@ winid win;
     if (wins[win].type == NHW_MAP) {
         for (y = 0; y < ROWNO; y++)
             for (x = 0; x < COLNO; x++)
-                gbuf_web[y][x] = cmap_to_glyph(S_stone);
+                gbuf_web[y][x] = GLYPH_UNEXPLORED;
     }
     wins[win].nitems = 0;
     js_win_clear(win);
 }
 
 static void
-web_display_nhwindow(win, blocking)
-winid win;
-BOOLEAN_P blocking;
+web_display_nhwindow(winid win, boolean blocking)
 {
     if (win < 1 || win >= MAXWEBWIN || !wins[win].type)
         return;
@@ -546,8 +635,7 @@ BOOLEAN_P blocking;
 }
 
 static void
-web_destroy_nhwindow(win)
-winid win;
+web_destroy_nhwindow(winid win)
 {
     if (win < 1 || win >= MAXWEBWIN || !wins[win].type)
         return;
@@ -559,9 +647,7 @@ winid win;
 }
 
 static void
-web_curs(win, x, y)
-winid win;
-int x, y;
+web_curs(winid win, int x, int y)
 {
     if (win == WIN_MAP)
         js_cursor(x, y);
@@ -573,8 +659,7 @@ static char *hist[HISTSIZE];
 static int hist_next = 0, hist_iter = -1;
 
 static void
-hist_add(s)
-const char *s;
+hist_add(const char *s)
 {
     if (hist[hist_next])
         free((genericptr_t) hist[hist_next]);
@@ -583,10 +668,7 @@ const char *s;
 }
 
 static void
-web_putstr(win, attr, str)
-winid win;
-int attr;
-const char *str;
+web_putstr(winid win, int attr, const char *str)
 {
     if (win < 1 || win >= MAXWEBWIN || !wins[win].type || !str)
         return;
@@ -599,8 +681,7 @@ const char *str;
 }
 
 static char *
-web_getmsghistory(init)
-BOOLEAN_P init;
+web_getmsghistory(boolean init)
 {
     if (init)
         hist_iter = 0;
@@ -614,9 +695,7 @@ BOOLEAN_P init;
 }
 
 static void
-web_putmsghistory(msg, restoring)
-const char *msg;
-BOOLEAN_P restoring;
+web_putmsghistory(const char *msg, boolean restoring)
 {
     if (!msg)
         return;
@@ -628,9 +707,7 @@ BOOLEAN_P restoring;
 }
 
 static void
-web_display_file(fname, complain)
-const char *fname;
-BOOLEAN_P complain;
+web_display_file(const char *fname, boolean complain)
 {
     dlb *f = dlb_fopen(fname, "r");
     char buf[BUFSZ], *p;
@@ -643,7 +720,7 @@ BOOLEAN_P complain;
     }
     w = create_nhwindow(NHW_TEXT);
     while (dlb_fgets(buf, BUFSZ, f)) {
-        if ((p = index(buf, '\n')) != 0)
+        if ((p = strchr(buf, '\n')) != 0)
             *p = '\0';
         putstr(w, ATR_NONE, tabexpand(buf));
     }
@@ -653,22 +730,15 @@ BOOLEAN_P complain;
 }
 
 static void
-web_start_menu(win)
-winid win;
+web_start_menu(winid win, unsigned long mbehavior)
 {
     wins[win].nitems = 0;
     js_menu_start(win);
 }
 
 static void
-web_add_menu(win, glyph, id, ch, gch, attr, str, presel)
-winid win;
-int glyph;
-const ANY_P *id;
-CHAR_P ch, gch;
-int attr;
-const char *str;
-BOOLEAN_P presel;
+web_add_menu(winid win, const glyph_info *gi_, const ANY_P *id, char ch, char gch, int attr, int clr, const char *str,
+             unsigned itemflags)
 {
     struct webwin *w = &wins[win];
 
@@ -684,23 +754,19 @@ BOOLEAN_P presel;
         w->maxitems = n;
     }
     w->ids[w->nitems] = *id;
-    js_menu_add(win, w->nitems, glyph == NO_GLYPH ? -1 : glyph, ch, gch, attr, str, presel, id->a_void != 0);
+    js_menu_add(win, w->nitems, gi_ ? page_glyph(gi_->glyph, (int *) 0) : -1, ch, gch, attr, str,
+                (itemflags & MENU_ITEMFLAGS_SELECTED) != 0, id->a_void != 0);
     w->nitems++;
 }
 
 static void
-web_end_menu(win, prompt)
-winid win;
-const char *prompt;
+web_end_menu(winid win, const char *prompt)
 {
     js_menu_end(win, prompt);
 }
 
 static int
-web_select_menu(win, how, selected)
-winid win;
-int how;
-menu_item **selected;
+web_select_menu(winid win, int how, menu_item **selected)
 {
     int *r, n, i;
 
@@ -713,6 +779,7 @@ menu_item **selected;
         for (i = 0; i < n; i++) {
             (*selected)[i].item = wins[win].ids[r[1 + 2 * i]];
             (*selected)[i].count = r[2 + 2 * i];
+            (*selected)[i].itemflags = MENU_ITEMFLAGS_NONE;
         }
     }
     free((genericptr_t) r);
@@ -720,13 +787,19 @@ menu_item **selected;
 }
 
 static void
-web_update_inventory()
+web_update_inventory(int arg)
 {
     inv_dirty = TRUE;
 }
 
+static win_request_info *
+web_ctrl_nhwindow(winid win, int request, win_request_info *wri)
+{
+    return (win_request_info *) 0;
+}
+
 static void
-web_wait_synch()
+web_wait_synch(void)
 {
     sync_map();
     js_wait();
@@ -734,32 +807,26 @@ web_wait_synch()
 
 #ifdef CLIPPING
 static void
-web_cliparound(x, y)
-int x, y;
+web_cliparound(int x, int y)
 {
 }
 #endif
 
 static void
-web_print_glyph(win, x, y, glyph, bkglyph)
-winid win;
-XCHAR_P x, y;
-int glyph, bkglyph;
+web_print_glyph(winid win, coordxy x, coordxy y, const glyph_info *glyph, const glyph_info *bkglyph)
 {
     if (isok(x, y))
-        gbuf_web[y][x] = glyph;
+        gbuf_web[y][x] = glyph->glyph;
 }
 
 static void
-web_raw_print(s)
-const char *s;
+web_raw_print(const char *s)
 {
     js_raw(s, 0);
 }
 
 static void
-web_raw_print_bold(s)
-const char *s;
+web_raw_print_bold(const char *s)
 {
     js_raw(s, 1);
 }
@@ -767,27 +834,30 @@ const char *s;
 #define WEB_KEY_CHECKPOINT (-2)
 
 static int
-web_nh_poskey(x, y, mod)
-int *x, *y, *mod;
+web_nh_poskey(coordxy *x, coordxy *y, int *mod)
 {
-    int k;
+    int k, kx = 0, ky = 0;
 
     inv_dirty = TRUE; /* not every change of an item is announced */
     sync_all();
     for (;;) {
-        k = js_poskey(x, y, mod, iflags.in_parse);
-        if (k != WEB_KEY_CHECKPOINT)
+        k = js_poskey(&kx, &ky, mod, iflags.in_parse);
+        if (k != WEB_KEY_CHECKPOINT) {
+            *x = (coordxy) kx;
+            *y = (coordxy) ky;
             return k;
+        }
         /* the page is being hidden; it may never come back */
-        if (iflags.in_parse && !multi)
+        if (iflags.in_parse && !gm.multi)
             checkpoint();
     }
 }
 
 static int
-web_nhgetch()
+web_nhgetch(void)
 {
-    int x, y, mod, k;
+    coordxy x, y;
+    int mod, k;
 
     do {
         k = web_nh_poskey(&x, &y, &mod);
@@ -796,16 +866,14 @@ web_nhgetch()
 }
 
 static int
-web_doprev_message()
+web_doprev_message(void)
 {
     js_prevmsg();
     return 0;
 }
 
 static char
-web_yn_function(q, resp, def)
-const char *q, *resp;
-CHAR_P def;
+web_yn_function(const char *q, const char *resp, char def)
 {
     long n = 0L;
     int c;
@@ -818,65 +886,72 @@ CHAR_P def;
 }
 
 static void
-web_getlin(q, buf)
-const char *q;
-char *buf;
+web_getlin(const char *q, char *buf)
 {
     sync_all();
     js_getlin(q, buf, BUFSZ);
 }
 
 static int
-web_get_ext_cmd()
+web_get_ext_cmd(void)
 {
     return js_ext_cmd();
 }
 
 static void
-web_number_pad(state)
-int state;
+web_number_pad(int state)
 {
 }
 
 static void
-web_delay_output()
+web_delay_output(void)
 {
     sync_map();
     js_delay();
 }
 
 static void
-web_outrip(win, how, when)
-winid win;
-int how;
-time_t when;
+web_outrip(winid win, int how, time_t when)
 {
     char buf[BUFSZ];
 
     formatkiller(buf, sizeof buf, how, FALSE);
-    js_rip(plname, (int) done_money, buf, (int) (yyyymmdd(when) / 10000L));
+    js_rip(svp.plname, (int) gd.done_money, buf, (int) (yyyymmdd(when) / 10000L));
 }
 
 static void
-web_preference_update(pref)
-const char *pref;
+web_preference_update(const char *pref)
 {
 }
 
 static void
-web_status_enablefield(fld, nm, fmt, enable)
-int fld;
-const char *nm, *fmt;
-BOOLEAN_P enable;
+web_status_enablefield(int fld, const char *nm, const char *fmt, boolean enable)
 {
     js_status_enable(fld, enable);
 }
 
+/* conditions as the page knows them, most serious first */
+static int
+page_cond(unsigned long m)
+{
+    static const unsigned long bits[] = {
+        BL_MASK_STONE, BL_MASK_SLIME, BL_MASK_STRNGL, BL_MASK_FOODPOIS, BL_MASK_TERMILL, BL_MASK_BLIND,
+        BL_MASK_DEAF, BL_MASK_STUN, BL_MASK_CONF, BL_MASK_HALLU, BL_MASK_LEV, BL_MASK_FLY, BL_MASK_RIDE,
+        /* not in 3.6 */
+        BL_MASK_GRAB, BL_MASK_INLAVA, BL_MASK_ELF_IRON, BL_MASK_HELD, BL_MASK_TRAPPED, BL_MASK_TETHERED,
+        BL_MASK_PARLYZ, BL_MASK_SLEEPING, BL_MASK_UNCONSC, BL_MASK_WOUNDEDL, BL_MASK_SLIPPERY, BL_MASK_ICY,
+        BL_MASK_SUBMERGED, BL_MASK_HOLDING
+    };
+    int i, r = 0;
+
+    for (i = 0; i < SIZE(bits); i++)
+        if (m & bits[i])
+            r |= 1 << i;
+    return r;
+}
+
 static void
-web_status_update(fld, ptr, chg, percent, color, colormasks)
-int fld, chg, percent, color;
-genericptr_t ptr;
-unsigned long *colormasks;
+web_status_update(int fld, genericptr_t ptr, int chg, int percent, int color, unsigned long *colormasks)
 {
     char buf[BUFSZ];
 
@@ -886,7 +961,7 @@ unsigned long *colormasks;
         js_status_flush();
         break;
     case BL_CONDITION:
-        js_condition(ptr ? (int) *(unsigned long *) ptr : 0);
+        js_condition(ptr ? page_cond(*(unsigned long *) ptr) : 0);
         break;
     case BL_GOLD:
         js_status(fld, decode_mixed(buf, (char *) ptr), color, percent);
@@ -898,13 +973,13 @@ unsigned long *colormasks;
 }
 
 static void
-web_nhbell()
+web_nhbell(void)
 {
     js_bell();
 }
 
 struct window_procs web_procs = {
-    .name = "web",
+    WPID(web),
     .wincap = WC_COLOR | WC_HILITE_PET | WC_TILED_MAP | WC_MOUSE_SUPPORT | WC_PLAYER_SELECTION,
     .wincap2 = WC2_HILITE_STATUS | WC2_FLUSH_STATUS | WC2_RESET_STATUS | WC2_SUPPRESS_HIST | WC2_URGENT_MESG,
     .has_color = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 },
@@ -946,8 +1021,6 @@ struct window_procs web_procs = {
     .win_get_ext_cmd = web_get_ext_cmd,
     .win_number_pad = web_number_pad,
     .win_delay_output = web_delay_output,
-    .win_start_screen = web_noop,
-    .win_end_screen = web_noop,
     .win_outrip = web_outrip,
     .win_preference_update = web_preference_update,
     .win_getmsghistory = web_getmsghistory,
@@ -957,4 +1030,5 @@ struct window_procs web_procs = {
     .win_status_enablefield = web_status_enablefield,
     .win_status_update = web_status_update,
     .win_can_suspend = genl_can_suspend_no,
+    .win_ctrl_nhwindow = web_ctrl_nhwindow,
 };

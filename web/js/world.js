@@ -9,7 +9,7 @@ import { object, feature } from './objects.js';
 const N = COLS * ROWS, PI = Math.PI, DIR = new THREE.Vector3(1, 1.27, 1).normalize(), UP = new THREE.Vector3(0, 1, 0);
 const EXPL = [0x5a4a8a, 0x90e050, 0x9a7040, 0x50a0ff, 0xd070ff, 0xff7a20, 0x90e8ff]; // explosion types in display.h order
 const ZAP = [0xff60ff, 0xff7a20, 0x90e8ff, 0xb090ff, 0xffffff, 0xffff70, 0x90e050, 0xa0ff40]; // missile fire cold sleep death lightning poison acid
-const isWall = b => b >= 1 && b <= 11, isDoor = b => b >= 12 && b <= 16, isCorr = b => b === 21 || b === 22, isFluid = b => b >= 32 && b <= 34 || b >= 39 && b <= 41, isHall = b => b >= 17 && !isCorr(b);
+const isWall = b => b >= 1 && b <= 11, isDoor = b => b >= 12 && b <= 16, isCorr = b => b === 21 || b === 22 || b === 80, isFluid = b => b >= 32 && b <= 34 || b >= 39 && b <= 41 || b === 81, isHall = b => b >= 17 && !isCorr(b);
 const hash = (x, y) => { let h = x * 374761393 + y * 668265263; h = (h ^ h >> 13) * 1274126177; return ((h ^ h >> 16) >>> 0) / 4294967296; };
 const ease = t => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
 
@@ -56,7 +56,8 @@ export class World {
 
   // ------------------------------------------------------------ geometry cache
   get(k, f) { let g = this.geo.get(k); if (!g) this.geo.set(k, g = f()); return g; }
-  monGeo(i) { return this.get('m' + i, () => { const s = species(this.mons[i]); s.geo = s.make(); return s; }); }
+  // ranks that differ only by sex (dwarf lord, dwarf lady) share a figure; a few have their own
+  monGeo(i, fem) { const m = this.mons[i], f = fem && /^(succubus|priestess|cavewoman|high priestess)$/.test(m.fem); return this.get('m' + i + (f ? 'f' : ''), () => { const s = species({ ...m, name: (f ? m.fem : m.male) || m.name }); s.geo = s.make(); return s; }); }
   objGeo(i) { return this.get('o' + i, () => object(this.objs[i])); }
   figure(geo, mats, s = 1) { const g = new THREE.Group(), a = new THREE.Mesh(geo, mats.body), b = new THREE.Mesh(geo, mats.ink); g.add(a, b); g.scale.setScalar(s); return g; }
 
@@ -69,7 +70,7 @@ export class World {
     this.T = { floor: inst(box(1, .5, 1, -.5), floorMat()), path: inst(box(.94, .4, .94, -.42), floorMat(), ink), wall: inst(split(-.8, 1), w, ink), pillar: inst(pl.done(), w, ink), fluid: inst(box(1, .5, 1, -.62), fluidMat()), sconce: inst(sc.done(), instModel(), ink) };
   }
   put(k, x, y, z, rot, a, b, c, d) { const t = this.T[k], p = t.g.attributes.iPos.array, q = t.g.attributes.iDat.array, i = t.n++ * 4; p[i] = x; p[i + 1] = y; p[i + 2] = z; p[i + 3] = rot; q[i] = a; q[i + 1] = b; q[i + 2] = c; q[i + 3] = d; }
-  top(x, y) { return { 23: .46, 27: .52, 28: .1, 29: .42, 30: .4, 31: .3 }[this.bg(x, y)] || 0; } // height of what one stands on
+  top(x, y) { return { 23: .46, 82: .46, 27: .52, 28: .1, 29: .42, 30: .4, 31: .3 }[this.bg(x, y)] || 0; } // height of what one stands on
   bg(x, y) { return x < 1 || y < 0 || x >= COLS || y >= ROWS ? -1 : this.cells[(y * COLS + x) * 5 + 1]; }
   rebuild() {
     this.dirty = false; for (const k in this.T) this.T[k].n = 0; this.lights = []; const keep = new Set(), hall = (x, y) => isHall(this.bg(x, y)), rough = this.theme.pattern === 'rough';
@@ -82,17 +83,17 @@ export class World {
         if (h > .85 && !corner && !rough || h > .9 && rough && s > .8) { const S = hall(x, y + 1), E = hall(x + 1, y), f = S ? i + COLS : i + 1; if ((S || E) && this.lit[f] && (S ? x : y) % 5 === 2) { this.put('sconce', x, .06, y, S ? 0 : PI / 2, 1, 0, 0, s); this.lights.push([x + (S ? 0 : .8), y + (S ? .8 : 0), this.theme.fire, .75, 3.2, s * 9]); } }
         continue;
       }
-      if (isFluid(b)) { const k = b === 33 ? 2 : b === 34 ? 1 : b === 39 ? 3 : b === 40 ? 4 : 0; this.put('fluid', x, k === 2 ? .1 : 0, y, 0, 1, k, edge((X, Y) => { const n = this.bg(X, Y); return n > 0 && !isFluid(n); }), s); if (k === 1 && (x + y) % 2 === 0) this.lights.push([x, y, 0xff6a20, .5, 2.2, s * 9]); continue; }
-      if (isCorr(b)) { this.put('path', x, -.02 - s * .05, y, 0, 1, 1, 0, s); continue; }
+      if (isFluid(b)) { const k = b === 33 ? 2 : b === 34 || b === 81 ? 1 : b === 39 ? 3 : b === 40 ? 4 : 0; this.put('fluid', x, k === 2 ? .1 : 0, y, 0, 1, k, edge((X, Y) => { const n = this.bg(X, Y); return n > 0 && !isFluid(n); }), s); if (k === 1 && (x + y) % 2 === 0) this.lights.push([x, y, 0xff6a20, .5, 2.2, s * 9]); if (b === 81) this.place(i, b, x, y, fl, keep); continue; }
+      if (isCorr(b)) { this.put('path', x, -.02 - s * .05, y, 0, 1, 1, 0, s); if (b === 80) this.place(i, b, x, y, fl, keep); continue; }
       const stub = isDoor(b) ? 1 : 0; this.put('floor', x, 0, y, 0, 1, stub, stub ? 0 : edge((X, Y) => { const n = this.bg(X, Y); return n <= 0 || isWall(n) || isCorr(n); }), s);
       if (b === 19 || b === 20) continue;
-      if (b >= 12 && b <= 38) this.place(i, b, x, y, fl, keep);
+      if (b >= 12 && b <= 38 || b >= 79) this.place(i, b, x, y, fl, keep);
     }
     for (const [k, f] of this.feat) if (!keep.has(k)) { this.scene.remove(f.m); this.feat.delete(k); }
     for (const k in this.T) { const t = this.T[k]; t.g.instanceCount = t.n; for (const a of ['iPos', 'iDat']) { t.g.attributes[a].needsUpdate = true; } }
   }
   place(i, cm, x, y, fl, keep) {
-    const horiz = fl & 0x40, rot = isDoor(cm) || cm === 17 || cm >= 35 && cm <= 38 ? (horiz || cm === 17 && isWall(this.bg(x - 1, y)) ? PI / 2 : 0) : cm === 28 || cm === 29 || cm === 30 ? PI / 4 : cm === 25 ? PI / 4 : 0, key = i + (cm > 41 ? N : 0); keep.add(key);
+    const horiz = fl & 0x40, rot = isDoor(cm) || cm === 17 || cm >= 35 && cm <= 38 ? (horiz || cm === 17 && isWall(this.bg(x - 1, y)) ? PI / 2 : 0) : cm === 28 || cm === 29 || cm === 30 ? PI / 4 : cm === 25 || cm === 84 ? PI / 4 : 0, key = i + (cm > 41 ? N : 0); keep.add(key);
     const old = this.feat.get(key), g = this.get('f' + cm, () => feature(cm, this.theme)); if (g.light) this.lights.push([x, y, g.light, .8, 2.6, i]);
     if (old && old.cm === cm && old.rot === rot) return; if (old) this.scene.remove(old.m); const m = this.figure(g.geo, this.mObj); m.position.set(x, .01, y); m.rotation.y = rot; this.scene.add(m); this.feat.set(key, { cm, rot, m });
   }
@@ -110,14 +111,14 @@ export class World {
     for (let i = 0; i < N; i++) {
       const g = C[i * 5], x = i % COLS, y = i / COLS | 0, d = this.decode(g), fl = C[i * 5 + 3], und = C[i * 5 + 2]; if (!d || !x) continue;
       if (und >= 0) wantItems.set(i, [und, 0]);
-      if (d.k === 'obj' || d.k === 'body' || d.k === 'statue' || d.k === 'cmap' && d.i >= 42 && d.i <= 64) { wantItems.set(i, [g, fl & 4]); continue; }
+      if (d.k === 'obj' || d.k === 'body' || d.k === 'statue' || d.k === 'cmap' && (d.i >= 42 && d.i <= 64 || d.i >= 86)) { wantItems.set(i, [g, fl & 4]); continue; }
       if (d.k === 'swallow') { wantItems.set(i, [g, 0]); continue; }
       if (d.k !== 'mon' && d.k !== 'invis' && d.k !== 'warn' || x === this.ux && y === this.uy && !sw) continue;
-      const id = C[i * 5 + 4]; let key = id ? 'i' + id : 'c' + i + ':' + g, e = this.ents.get(key), gk = d.k + d.i + (d.detect ? 'd' : '');
+      const id = C[i * 5 + 4]; let key = id ? 'i' + id : 'c' + i + ':' + g, e = this.ents.get(key), gk = d.k + d.i + (d.detect ? 'd' : '') + (fl & 0x80 ? 'f' : '');
       if (e && e.gk !== gk) { this.drop(e); this.ents.delete(key); this.sparks(x, .5, y, 0xd0a0ff, 14, 1.2, .5); e = null; }
       if (!e) {
-        if (d.k === 'mon') { const s = this.monGeo(d.i); e = this.make(s.geo, s, d.detect ? { tint: [0xff70c0, .5] } : {}); } else e = this.make(this.get('x' + d.k + d.i, () => ({ geo: wisp(d) })).geo, { s: 1, alpha: .75, fly: .1, light: [d.k === 'warn' ? [0xffffff, 0xff4040, 0xff4040, 0xff4040, 0xff60ff, 0xff60ff][d.i] : 0xa0b0ff, .5] });
-        e.gk = gk; e.name = d.k === 'mon' ? this.mons[d.i].name : ''; e.mon = d.k === 'mon' ? d.i : -1; this.moveTo(e, x, y, true); e.ty = e.yaw = Math.atan2(this.ux - x || .7, this.uy - y || .7); this.ents.set(key, e);
+        if (d.k === 'mon') { const s = this.monGeo(d.i, fl & 0x80); e = this.make(s.geo, s, d.detect ? { tint: [0xff70c0, .5] } : {}); } else e = this.make(this.get('x' + d.k + d.i, () => ({ geo: wisp(d) })).geo, { s: 1, alpha: .75, fly: .1, light: [d.k === 'warn' ? [0xffffff, 0xff4040, 0xff4040, 0xff4040, 0xff60ff, 0xff60ff][d.i] : 0xa0b0ff, .5] });
+        e.gk = gk; e.name = d.k === 'mon' ? this.nameOf(d.i, fl & 0x80) : ''; e.mon = d.k === 'mon' ? d.i : -1; this.moveTo(e, x, y, true); e.ty = e.yaw = Math.atan2(this.ux - x || .7, this.uy - y || .7); this.ents.set(key, e);
       } else this.moveTo(e, x, y);
       this.ringOf(e, d.k !== 'mon' ? undefined : fl & 0x10 || d.pet ? 0x50ff9a : fl & 8 ? 0x60b8ff : 0xff5848); e.tame = fl & 0x10; seen.add(key);
     }
@@ -217,10 +218,11 @@ export class World {
   }
   icon(g) { // small portrait for any glyph, or null
     if (this.icons.has(g)) return this.icons.get(g); const d = this.decode(g); let u = null;
-    try { if (d?.k === 'obj') u = this.picture(this.objGeo(d.i).geo, { yaw: .15, pitch: .3 }); else if (d && (d.k === 'mon' || d.k === 'body' || d.k === 'statue')) u = this.picture(this.monGeo(d.i).geo); else if (d?.k === 'cmap' && d.i >= 12 && d.i < 65) { const b = feature(d.i, this.theme); u = this.picture(b.geo); b.geo.dispose(); } } catch (e) { console.warn('icon', g, e); }
+    try { if (d?.k === 'obj') u = this.picture(this.objGeo(d.i).geo, { yaw: .15, pitch: .3 }); else if (d && (d.k === 'mon' || d.k === 'body' || d.k === 'statue')) u = this.picture(this.monGeo(d.i).geo); else if (d?.k === 'cmap' && (d.i >= 12 && d.i < 65 || d.i >= 79)) { const b = feature(d.i, this.theme); u = this.picture(b.geo); b.geo.dispose(); } } catch (e) { console.warn('icon', g, e); }
     this.icons.set(g, u); return u;
   }
+  nameOf(i, fem) { const m = this.mons[i]; return (fem ? m.fem : m.male) || m.name; }
   describe(x, y) { const i = (y * COLS + x) * 5, g = this.cells[i], d = this.decode(g), f = this.cells[i + 3]; if (!d) return ''; if (x === this.ux && y === this.uy) return 'you'; const o = j => { const q = this.objs[j]; return q.name && q.descr && q.name !== q.descr ? q.name : q.name || q.descr; };
-    if (d.k === 'mon') return (f & 0x10 || d.pet ? 'tame ' : f & 8 ? 'peaceful ' : '') + this.mons[d.i].name; if (d.k === 'invis') return 'unseen monster'; if (d.k === 'warn') return 'warned of a monster'; if (d.k === 'body') return this.mons[d.i].name + ' corpse'; if (d.k === 'statue') return 'statue of ' + this.mons[d.i].name; if (d.k === 'obj') return o(d.i) + (f & 4 ? ' …' : ''); if (d.k === 'cmap' && d.i > 11 && d.i < 65 && ![19, 20, 21, 22].includes(d.i)) return this.cmap?.[d.i] || ''; return ''; }
+    if (d.k === 'mon') return (f & 0x10 || d.pet ? 'tame ' : f & 8 ? 'peaceful ' : '') + this.nameOf(d.i, f & 0x80); if (d.k === 'invis') return 'unseen monster'; if (d.k === 'warn') return 'warned of a monster'; if (d.k === 'body') return this.mons[d.i].name + ' corpse'; if (d.k === 'statue') return 'statue of ' + this.mons[d.i].name; if (d.k === 'obj') return o(d.i) + (f & 4 ? ' …' : ''); if (d.k === 'cmap' && d.i > 11 && (d.i < 65 || d.i >= 79) && ![19, 20, 21, 22].includes(d.i)) return this.cmap?.[d.i] || ''; return ''; }
 }
 function wisp(d) { const b = new Build(), c = d.k === 'warn' ? [0xf0f0ff, 0xff8080, 0xff5050, 0xff3030, 0xe040ff, 0xb020ff][d.i] : 0xa8b8ff; for (let i = 0; i < 4; i++) b.tube([[0, .15 + i * .12, 0], [Math.sin(i * 1.7) * .2, .3 + i * .14, Math.cos(i * 1.7) * .2], [Math.sin(i * 1.7 + 1) * .24, .5 + i * .12, Math.cos(i * 1.7 + 1) * .24]], [.07, .01], c, { a: 7, amp: .5, glow: .7, ph: i }); b.ball([0, .6, 0], .17, c, { a: 6, glow: .8 }); b.both(s => b.ball([s * .065, .63, .14], .035, 0x1a1226, { a: 6 })); return b.done(); }

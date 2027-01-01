@@ -1,4 +1,4 @@
-/* NetHack 3.6	micro.h	$NHDT-Date: 1524689515 2018/04/25 20:51:55 $  $NHDT-Branch: NetHack-3.6.0 $:$NHDT-Revision: 1.10 $ */
+/* $NHDT-Header: NetHack 5.0 micro.h 2026/06/20_22:26:43 NetHack-5.0:1.16 $ */
 /*      Copyright (c) 2015 by Kenneth Lorber              */
 /* NetHack may be freely redistributed.  See license for details. */
 
@@ -6,11 +6,6 @@
 
 #ifndef MICRO_H
 #define MICRO_H
-
-extern const char *alllevels, *allbones;
-extern char levels[], bones[], permbones[], hackdir[];
-
-extern int ramdisk;
 
 #ifndef C
 #define C(c) (0x1f & (c))

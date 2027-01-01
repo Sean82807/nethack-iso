@@ -1,4 +1,4 @@
-/* NetHack 3.6	ioctl.c	$NHDT-Date: 1520099308 2018/03/03 17:48:28 $  $NHDT-Branch: NetHack-3.6.0 $:$NHDT-Revision: 1.13 $ */
+/* $NHDT-Header: NetHack 5.0 ioctl.c 2026/04/26_14:47:48 NetHack-5.0:1.20 $ */
 /* Copyright (c) Stichting Mathematisch Centrum, Amsterdam, 1985. */
 /*-Copyright (c) Kenneth Lorber, Kensington, Maryland, 2015. */
 /* NetHack may be freely redistributed.  See license for details. */
@@ -75,25 +75,40 @@ struct termio termio;
 #endif
 
 #ifdef _M_UNIX
-extern void NDECL(sco_mapon);
-extern void NDECL(sco_mapoff);
+extern void sco_mapon(void);
+extern void sco_mapoff(void);
 #endif
 #ifdef __linux__
-extern void NDECL(linux_mapon);
-extern void NDECL(linux_mapoff);
+extern void linux_mapon(void);
+extern void linux_mapoff(void);
 #endif
 
 #ifdef AUX
 void
-catch_stp()
+catch_stp(void)
 {
     signal(SIGTSTP, SIG_DFL);
     dosuspend();
 }
 #endif /* AUX */
 
+/*
+ * Upper bounds on what we will believe from TIOCGWINSZ.
+ *
+ * ws_row and ws_col are unsigned short and are simply whatever the client
+ * claims -- over telnet they arrive straight from NAWS (RFC 1073).  struct
+ * DisplayDesc keeps rows and cols as short, and tty_create_nhwindow()
+ * allocates each window row using cols as an unsigned byte count, so a
+ * terminal reporting more than SHRT_MAX columns wraps to a negative width:
+ * that becomes a ~4GB allocation request and then an out-of-bounds store
+ * when the status window is cleared.  Clamp on the way in, which covers
+ * every consumer of LI and CO at once.  No real terminal approaches these.
+ */
+#define MAX_TTY_LI 1000
+#define MAX_TTY_CO 1000
+
 void
-getwindowsz()
+getwindowsz(void)
 {
 #ifdef USE_WIN_IOCTL
     /*
@@ -108,15 +123,15 @@ getwindowsz()
          * any idea.
          */
         if (ttsz.ws_row)
-            LI = ttsz.ws_row;
+            LI = (ttsz.ws_row > MAX_TTY_LI) ? MAX_TTY_LI : (int) ttsz.ws_row;
         if (ttsz.ws_col)
-            CO = ttsz.ws_col;
+            CO = (ttsz.ws_col > MAX_TTY_CO) ? MAX_TTY_CO : (int) ttsz.ws_col;
     }
 #endif
 }
 
 void
-getioctls()
+getioctls(void)
 {
 #ifdef BSD_JOB_CONTROL
     (void) ioctl(fileno(stdin), (int) TIOCGLTC, (char *) &ltchars);
@@ -139,7 +154,7 @@ getioctls()
 }
 
 void
-setioctls()
+setioctls(void)
 {
 #ifdef BSD_JOB_CONTROL
     (void) ioctl(fileno(stdin), (int) TIOCSLTC, (char *) &ltchars);
@@ -158,7 +173,7 @@ setioctls()
 
 #ifdef SUSPEND /* No longer implies BSD */
 int
-dosuspend()
+dosuspend(void)
 {
 #ifdef SYSCF
     /* NB: check_user_string() is port-specific. */

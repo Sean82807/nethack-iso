@@ -1,4 +1,4 @@
-/* NetHack 3.6  webrecover.c - crash recovery for the browser port */
+/* NetHack 5.0  webrecover.c - crash recovery for the browser port */
 /* nethack-iso, 2026.  NetHack may be freely redistributed.  See license for details. */
 
 /*
@@ -11,7 +11,6 @@
 #define set_levelfile_name recover_set_levelfile_name
 #define open_levelfile recover_open_levelfile
 #define create_savefile recover_create_savefile
-#define copy_bytes recover_copy_bytes
 #define restore_savefile recover_restore_savefile
 #include "../../util/recover.c"
 

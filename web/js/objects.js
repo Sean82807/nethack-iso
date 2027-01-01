@@ -87,7 +87,10 @@ export function feature(cm, th) { // th: theme colours for stone parts
   const b = new Build(), S = th.cap, SD = th.wall, T = th.trim; let light1 = null;
   const frame = open => { b.both(k => { b.box([0, -.5, k * .4], [.62, 1.62, .2], SD); b.box([0, 0, k * .4], [.7, .1, .25], S); b.box([0, 1.02, k * .4], [.7, .1, .25], S); }); b.box([0, 1.12, 0], [.66, .2, 1], S); b.box([0, 1.16, 0], [.69, .06, 1.01], T); b.ball([.34, 1.23, 0], [.05, .1, .1], T); };
   const leaf = g => { g.box([0, .02, 0], [.1, 1.02, .6], WOOD); [.14, .5, .84].forEach(y => g.box([0, y, 0], [.13, .07, .61], 0x5a5468)); [-.15, 0, .15].forEach(z => g.box([0, .02, z], [.115, 1.0, .015], dark(WOOD, .5))); g.ball([.07, .52, .22], .045, GOLD); g.ball([-.07, .52, .22], .045, GOLD); };
+  const branch = cm >= 82 && cm <= 85; if (branch) cm -= 59; // stairs to another part of the dungeon
   switch (cm) {
+    case 79: case 80: for (let i = 0; i < 3; i++) for (let j = 0; j < 4 - i % 2; j++) { const x = -.27 + j * .17 + (i % 2) * .09, z = -.2 + i * .2; b.box([x, .004, z], [.018, .014, .13], 0xffe6a0, { glow: .8, r: [0, (i * 5 + j * 3) % 4 * .7 - 1, 0] }); b.box([x + .05, .004, z], [.018, .014, .1], 0xffe6a0, { glow: .8, r: [0, 1.2 - (i + j) % 3 * .9, 0] }); } break; // engraving
+    case 81: for (let i = 0; i < 9; i++) { const a = i * 2.4, r = i ? .3 : 0; b.lathe([Math.sin(a) * r, -.3, Math.cos(a) * r], [[.3, 0], [.24, .5 + i % 3 * .2], [.15, 1 + i % 4 * .16], [0, 1.25 + i % 4 * .18]], [0xff6a20, 0xffa030, 0xd83a18][i % 3], { a: WOBBLE, amp: .5, ph: i, glow: .9, seg: 7 }); } light1 = 0xff6a20; break; // wall of lava
     case 12: b.both(k => { b.box([0, -.5, k * .42], [.6, .72, .16], SD, { t: .9 }); b.box([0, .2, k * .42], [.5, .1, .14], S, { t: .7 }); }); b.box([0, 0, 0], [.4, .015, .7], S); break; // doorway without a door
     case 13: case 14: frame(); b.group(leaf, { at: [-.3, 0, -.3], r: [0, PI / 2, 0] }); break;
     case 15: case 16: frame(); leaf(b); break;
@@ -102,8 +105,10 @@ export function feature(cm, th) { // th: theme colours for stone parts
     case 30: b.cyl([0, 0, 0], .12, .1, .36, 0xe8e8f0); b.lathe([0, .34, 0], [[.1, 0], [.32, .1], [.34, .18], [.27, .18], [.2, .1], [0, .08]], 0xf4f4fa, { seg: 12 }); b.box([0, .36, -.32], [.5, .3, .1], 0xe0e0ec); b.tube([[0, .6, -.28], [0, .76, -.2], [0, .74, -.06], [0, .66, -.05]], () => .03, GOLD); break;
     case 31: b.lathe([0, 0, 0], [[.46, 0], [.47, .06], [.42, .08], [.44, .25], [.47, .3], [.38, .3], [.36, .2], [0, .19]], S, { seg: 14 }); b.cyl([0, .2, 0], .37, .37, .04, 0x50b8e8, { a: 0, glow: .35, seg: 14 }); b.cyl([0, .2, 0], .09, .06, .38, S); b.lathe([0, .56, 0], [[.05, 0], [.2, .07], [.2, .1], [0, .09]], S); b.lathe([0, .3, 0], [[.18, 0], [.2, .2], [.13, .36], [0, .42]], 0xa8ecff, { a: WOBBLE, glow: .5, seg: 9 }); light1 = 0x60c0ff; break;
     case 35: case 37: case 36: case 38: if (cm < 37) { b.box([0, -.06, 0], [1, .1, .94], WOOD); for (let i = -2; i <= 2; i++) b.box([i * .2, -.055, 0], [.02, .11, .95], dark(WOOD, .6)); b.both(k => b.box([0, .02, k * .42], [1, .05, .07], 0x6a6a7c)); } else { b.box([0, 0, 0], [.16, 1.5, .96], WOOD); [.2, .7, 1.2].forEach(y => b.box([0, y, 0], [.2, .09, .98], 0x6a6a7c)); b.both(k => b.box([0, -.5, k * .46], [.3, 2.1, .1], SD)); } break;
+    case 86: frame(); leaf(b); b.both(s => b.box([s * .08, .3, 0], [.012, .34, .34], 0xff7a30, { glow: .9, r: [PI / 4, 0, 0] })); break; case 87: tool(b, 'chest', WOOD, WOOD); b.both(s => b.cone([s * .22, .52, 0], .05, .17, 0xff7a30, { glow: .8 })); break;
     default: trap(b, cm, th); if (cm === 58) light1 = 0xc070ff; if (cm === 56 || cm === 57 || cm === 61 || cm === 63) light1 = 0x70a0ff;
   }
+  if (branch) { b.both(k => b.ball([k * .44, cm === 23 || cm === 25 ? 1.3 : .62, cm === 23 ? -.4 : .42], .085, 0x70b8ff, { glow: 1, a: WOBBLE })); light1 = 0x60a8ff; }
   return { geo: b.done(), light: light1 };
 }
 function trap(b, cm, th) {

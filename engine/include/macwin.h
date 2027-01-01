@@ -1,46 +1,20 @@
-/* NetHack 3.6	macwin.h	$NHDT-Date: 1447755970 2015/11/17 10:26:10 $  $NHDT-Branch: master $:$NHDT-Revision: 1.10 $ */
+/* $NHDT-Header: NetHack 5.0 macwin.h 2020/08/03_23:49:03 NetHack-5.0:1.43 $ */
 /* Copyright (c) Stichting Mathematisch Centrum, Amsterdam, 1985. */
 /*-Copyright (c) Kevin Hugo, 2003. */
 /* NetHack may be freely redistributed.  See license for details. */
 
 #ifndef MACWIN_H
 #define MACWIN_H
-#undef red /* undef internal color const strings from decl */
-#undef green
-#undef blue
 
-#ifndef __MACH__
-#include <windows.h>
-#include <dialogs.h>
-#endif
+#include <Windows.h>
+#include <Dialogs.h>
 
-/* more headers */
-#ifdef THINK_C
-#include <pascal.h> /* for CtoPStr and PtoCStr */
+#if defined(CROSS_TO_MAC68K) || defined(CROSS_TO_MACPPC)
+#include "maccompat.h"
 #endif
 
 /* resources */
 #define PLAYER_NAME_RES_ID 1001
-
-/* fake some things if we don't have universal headers.. */
-#if 0 /*ndef NewUserItemProc*/
-typedef pascal void (*UserItemProcPtr)(WindowPtr theWindow, short itemNo);
-typedef UserItemProcPtr UserItemUPP;
-#define NewUserItemProc(p) (UserItemUPP)(p)
-
-typedef pascal void (*ControlActionProcPtr)(ControlHandle theControl,
-                                            short partCode);
-typedef ControlActionProcPtr ControlActionUPP;
-#define NewControlActionProc(p) (ControlActionUPP)(p)
-
-typedef ModalFilterProcPtr ModalFilterUPP;
-#define DisposeRoutineDescriptor(p)
-#endif
-
-/* misc */
-#ifdef __MWERKS__
-#define ResumeProcPtr long /* for call to InitDialogs */
-#endif
 
 /* working dirs structure */
 typedef struct macdirs {
@@ -58,19 +32,10 @@ typedef struct macdirs {
 } MacDirs;
 
 typedef struct macflags {
-    Bitfield(processes, 1);
-    Bitfield(color, 1);
-    Bitfield(folders, 1);
-    Bitfield(tempMem, 1);
-    Bitfield(help, 1);
-    Bitfield(fsSpec, 1);
-    Bitfield(trueType, 1);
-    Bitfield(aux, 1);
-    Bitfield(alias, 1);
-    Bitfield(standardFile, 1);
-    Bitfield(hasDebugger, 1);
-    Bitfield(hasAE, 1);
-    Bitfield(gotOpen, 1);
+    Bitfield(color, 1);       /* Color QuickDraw (8-bit or better) present */
+    Bitfield(hasDebugger, 1); /* MacsBug etc. installed (see mac_dprintf) */
+    Bitfield(hasAE, 1);       /* Apple Events available */
+    Bitfield(gotOpen, 1);     /* launched by opening a save file */
 } MacFlags;
 
 extern MacDirs theDirs; /* used in macfile.c */
@@ -82,13 +47,26 @@ extern MacFlags macFlags;
 #define NUM_MACWINDOWS 15
 #define TEXT_BLOCK 512L
 
-/* Window constants */
+/* Window constants.  These index the position/size records in the
+   "NetHack Preferences" file (maccurs.c).  kMapTileWindow is a pseudo-kind:
+   the map window saves a separate SIZE per display mode (text vs tile),
+   while its POSITION always lives in the kMapWindow record. */
 #define kMapWindow 0
 #define kStatusWindow 1
 #define kMessageWindow 2
 #define kTextWindow 3
 #define kMenuWindow 4
-#define kLastWindowKind kMenuWindow
+#define kMapTileWindow 5
+#define kInvenWindow 6 /* perm-invent windoid; separate from kMenuWindow
+                          so dragging it doesn't move future menus */
+#define kOverviewWindow 7 /* map overview windoid (macmap.c) */
+#define kLastWindowKind kOverviewWindow
+
+/* WIND resource IDs (templates in sys/mac68k/nhmapwind.r) */
+#define kWindMapDocument      200 /* map, decorated (scrollbars + grow box) */
+#define kWindMapBorderless    201 /* map, compact screens */
+#define kWindStatusBorderless 210 /* status/base tty window */
+#define kWindMsgBorderless    211 /* message window */
 
 /*
  * This determines the minimum logical line length in text windows
@@ -102,7 +80,9 @@ typedef struct {
     anything id;
     char accelerator;
     char groupAcc;
+    Boolean preselected;      /* MENU_ITEMFLAGS_SELECTED at build time */
     short line;
+    short tileidx;            /* sheet tile for the row; -1 = none */
 } MacMHMenuItem;
 
 typedef struct NhWindow {
@@ -127,21 +107,30 @@ typedef struct NhWindow {
     MacMHMenuItem **menuInfo; /* Used by menus (array handle) */
     char menuChar;            /* next menu accelerator to use */
     short **menuSelected;     /* list of selected elements from list */
+    long **menuCounts;        /* per-ITEM typed counts (-1 = whole stack);
+                                 lifecycle mirrors menuSelected */
+    long pendingCount;        /* typed count being accumulated in MenwKey */
+    char hasPending;          /* nonzero while pendingCount is live */
     short miSelLen;           /* number of items selected */
     short how;                /* menu mode */
+    Handle menuStyle;         /* per-line {attr,color} bytes for styled menu draw */
+    char menuTiles;           /* nonzero: rows carry item tiles (taller rows,
+                                 text indented by MACTILE_DIM+2); decided in
+                                 mac_end_menu */
 
     char drawn;
     Handle windowText;
     long windowTextLen;
     short scrollPos;
     ControlHandle scrollBar;
+    ControlHandle hScrollBar; /* perm-invent windoid only: horizontal */
+    short hScrollPos;         /* pixels scrolled left */
+
+    Boolean tile_mode;        /* tile rendering enabled (map window only) */
 } NhWindow;
 
 extern Boolean CheckNhWin(WindowPtr mac_win);
 
-#define NUM_STAT_ROWS 2
-#define NUM_ROWS 22
-#define NUM_COLS 80 /* We shouldn't use column 0 */
 #define QUEUE_LEN 24
 
 extern NhWindow *theWindows;
@@ -159,7 +148,7 @@ extern winid BASE_WINDOW, WIN_MAP, WIN_MESSAGE, WIN_INVEN, WIN_STATUS;
 
 /* ### dprintf.c ### */
 
-extern void dprintf(char *, ...);
+extern void mac_dprintf(char *, ...);
 
 /* ### maccurs.c ### */
 
@@ -167,24 +156,68 @@ extern Boolean RetrievePosition(short, short *, short *);
 extern Boolean RetrieveSize(short, short, short, short *, short *);
 extern void SaveWindowPos(WindowPtr);
 extern void SaveWindowSize(WindowPtr);
-extern Boolean FDECL(RetrieveWinPos, (WindowPtr, short *, short *));
+extern void SaveSizeForKind(short kind, short height, short width);
+
+/* UI settings persisted in the "NetHack Preferences" file after the
+   window-position records; written by the Preferences dialog (macprefs.c)
+   and applied at startup AFTER initoptions(), so they override the
+   NetHack Defaults file.  valid==0 (never saved / "Forget Settings")
+   leaves the config-file values alone. */
+/* Bumped whenever UiPrefs or the savePos[] layout changes; a stored
+   record with any other version is discarded (maccurs.c InitWinFile),
+   so there is no migration path. */
+#define UIPREFS_VERSION 4
+enum uiprefs_fonts {
+    uiFontMap = 0, uiFontStatus, uiFontMessage, uiFontMenu, uiFontText,
+    UIPREFS_NFONTS
+};
+typedef struct UiPrefs {
+    short version;               /* UIPREFS_VERSION */
+    char valid;                  /* 0 => record unused */
+    char tiled_map;              /* startup map display mode */
+    char hitpointbar;
+    char statuslines;            /* 2 or 3 */
+    char menutiles;              /* item tiles in menu rows */
+    char perminv_open;           /* windoid was open at last save */
+    char sounds;                 /* soundlib on/off (iflags.sounds) */
+    char overview_open;          /* map overview windoid open at last save */
+    Str31 fonts[UIPREFS_NFONTS]; /* fonts[i][0]==0 => port default */
+    short sizes[UIPREFS_NFONTS]; /* 0 => port default */
+} UiPrefs;
+extern Boolean RetrieveUiPrefs(UiPrefs *);
+extern void StoreUiPrefs(const UiPrefs *);
+
+/* ### macprefs.c ### */
+
+extern void macprefs_dialog(void);
+extern void macprefs_apply_startup(void);
+extern void macprefs_note_perminv(Boolean); /* persist windoid open/closed */
+extern void macprefs_note_overview(Boolean); /* ditto, overview windoid */
+
+/* macwin.c: update-event dispatch for movable-modal dialog filters */
+extern void mac_handle_update_event(EventRecord *);
+
+/* macwin.c: Game > Save Window Positions */
+extern void mac_save_window_positions(void);
+extern Boolean RetrieveWinPos(WindowPtr, short *, short *);
 
 /* ### macerrs.c ### */
-
-extern void showerror(char *, const char *);
-extern Boolean itworked(short);
-extern void mustwork(short);
-extern void attemptingto(char *);
-/* appear to be unused
-extern void comment(char *,long);
-extern void pushattemptingto(char *);
-extern void popattempt(void);
-*/
+/* error() is declared in hack.h */
 /* ### macfile.c ### */
 
-/* extern char *macgets(int fd, char *ptr, unsigned len); unused */
-extern void FDECL(C2P, (const char *c, unsigned char *p));
-extern void FDECL(P2C, (const unsigned char *p, char *c));
+extern void C2P(const char *c, unsigned char *p);
+extern void mac_fsspec(FSSpec *spec, short vol, long dir,
+                       ConstStr255Param name);
+extern void P2C(const unsigned char *p, char *c);
+extern void mac_init_savedir(void);
+
+/* P_STRING_CONV (compile-time Pascal string from a C literal) lives in
+   maccompat.h, included above, so standalone tools (mrecover.c) and
+   light-include files (mactty.c) can use it without pulling in macwin.h. */
+
+/* ### mmodal.c ### */
+
+extern void FlashButton(DialogRef, short);
 
 /* ### macmenu.c ### */
 
@@ -193,54 +226,75 @@ extern void InitMenuRes(void);
 extern void AdjustMenus(short);
 #define DimMenuBar() AdjustMenus(1)
 #define UndimMenuBar() AdjustMenus(0)
+extern void mactile_menu_refresh(void);
 
 /* ### macmain.c ### */
 
-extern void FDECL(process_openfile,
-                  (short s_vol, long s_dir, Str255 fNm, OSType ft));
+extern void process_openfile(FSSpec *fss, OSType ft);
+
+/* ### mttymain.c ### */
+
+extern void clear_screen(void);
 
 /* ### macwin.c ### */
 
 extern void AddToKeyQueue(unsigned char, Boolean);
+extern short KeyQueueFree(void);
 extern unsigned char GetFromKeyQueue(void);
-void trans_num_keys(EventRecord *);
-extern void NDECL(InitMac);
-int FDECL(try_key_queue, (char *));
-void FDECL(enter_topl_mode, (char *));
-void FDECL(leave_topl_mode, (char *));
-void FDECL(topl_set_resp, (char *, char));
-Boolean FDECL(topl_key, (unsigned char, Boolean));
-E void FDECL(HandleEvent, (EventRecord *)); /* used in mmodal.c */
-extern void NDECL(port_help);
+extern void InitMac(void);
+int try_key_queue(char *);
+void enter_topl_mode(char *);
+void leave_topl_mode(char *);
+void topl_set_resp(char *, char);
+Boolean topl_key(unsigned char, Boolean);
+E void HandleEvent(EventRecord *); /* used in mmodal.c */
+extern void port_help(void);
+extern int SanePositions(void);
+extern void ResetWindowPositions(void); /* "Reposition Windows": reset stack */
 
 extern Boolean small_screen;
 
-E void FDECL(mac_init_nhwindows, (int *, char **));
-E void NDECL(mac_askname);
-E void NDECL(mac_get_nh_event);
-E void FDECL(mac_exit_nhwindows, (const char *));
-E winid FDECL(mac_create_nhwindow, (int));
-E void FDECL(mac_clear_nhwindow, (winid));
-E void FDECL(mac_display_nhwindow, (winid, BOOLEAN_P));
-E void FDECL(mac_destroy_nhwindow, (winid));
-E void FDECL(mac_curs, (winid, int, int));
-E void FDECL(mac_putstr, (winid, int, const char *));
-E void FDECL(mac_start_menu, (winid));
-E void FDECL(mac_add_menu, (winid, int, const anything *, CHAR_P, CHAR_P, int,
-                            const char *, BOOLEAN_P));
-E void FDECL(mac_end_menu, (winid, const char *));
-E int FDECL(mac_select_menu, (winid, int, menu_item **));
+E void mac_init_nhwindows(int *, char **);
+E void mac_askname(void);
+E void mac_get_nh_event(void);
+E void mac_exit_nhwindows(const char *);
+E winid mac_create_nhwindow(int);
+E void mac_clear_nhwindow(winid);
+E void mac_display_nhwindow(winid, boolean);
+E void mac_destroy_nhwindow(winid);
+E void mac_curs(winid, int, int);
+E void mac_putstr(winid, int, const char *);
+E void mac_start_menu(winid, unsigned long);
+E void mac_add_menu(winid, const glyph_info *, const anything *, char, char,
+                    int, int, const char *, unsigned int);
+E void mac_end_menu(winid, const char *);
+E int mac_select_menu(winid, int, menu_item **);
 #ifdef CLIPPING
-E void FDECL(mac_cliparound, (int, int));
+E void mac_cliparound(int, int);
 #endif
-E int NDECL(mac_nhgetch);
-E int FDECL(mac_nh_poskey, (int *, int *, int *));
-E int NDECL(mac_doprev_message);
-E char FDECL(mac_yn_function, (const char *, const char *, CHAR_P));
-E void FDECL(mac_getlin, (const char *, char *));
-E int NDECL(mac_get_ext_cmd);
-E void FDECL(mac_number_pad, (int));
-E void NDECL(mac_delay_output);
+E int mac_nhgetch(void);
+E int mac_nh_poskey(coordxy *, coordxy *, int *);
+E int mac_doprev_message(void);
+E char mac_yn_function(const char *, const char *, char);
+E void mac_getlin(const char *, char *);
+E int mac_get_ext_cmd(void);
+E void mac_number_pad(int);
+E void mac_delay_output(void);
+
+/* macwin.c: palette-safe text color, shared by menus and status */
+extern void mac_set_text_color(int);
+extern short mac_main_depth(void); /* main-device pixel depth (1 = B&W) */
+extern WindowPtr FrontGameWindow(void); /* FrontWindow() minus the
+                                           floating overview windoid */
+
+/* macstat.c: native status renderer */
+extern void mac_status_init(void);
+extern void mac_status_finish(void);
+extern void mac_status_enablefield(int, const char *, const char *, boolean);
+extern void mac_status_update(int, genericptr_t, int, int, int,
+                              unsigned long *);
+extern void macstat_redraw(void);
+extern Boolean macstat_active(void);
 
 #undef E
 

@@ -1,4 +1,5 @@
-/* NetHack 3.6	portio.h	$NHDT-Date: 1432512791 2015/05/25 00:13:11 $  $NHDT-Branch: master $:$NHDT-Revision: 1.8 $ */
+/* $NHDT-Header: NetHack 5.0 portio.h 2026/04/26_14:47:48 NetHack-5.0:1.14 $ */
+/*   Copyright (c) Michael Allison 2002.                            */
 /*   Copyright (c) NetHack PC Development Team 1995                 */
 /*   NetHack may be freely redistributed.  See license for details. */
 /*                                                                  */

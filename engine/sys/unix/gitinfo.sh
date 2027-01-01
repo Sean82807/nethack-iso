@@ -1,5 +1,5 @@
 #!/bin/sh
-# NetHack 3.6  gitinfo.sh	$NHDT-Date: 1524689450 2018/04/25 20:50:50 $  $NHDT-Branch: NetHack-3.6.0 $:$NHDT-Revision: 1.2 $
+# $NHDT-Header: NetHack 5.0 gitinfo.sh 2026/04/26_14:41:11 NetHack-5.0:1.7 $
 # Copyright (c) 2018 by Robert Patrick Rankin
 # NetHack may be freely redistributed.  See license for details.
 
