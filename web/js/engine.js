@@ -2,9 +2,10 @@
 // draws or says and answers when it asks.
 import create from '../engine/nethack.mjs';
 const K = c => c.charCodeAt(0);
-export const OPTIONS = `OPTIONS=showexp,time,runmode:walk,mention_walls,pickup_types:$,autopickup,!splash_screen,msghistory:60
+export const OPTIONS = `OPTIONS=showexp,time,runmode:walk,mention_walls,pickup_types:$,autopickup,!splash_screen,!tips,msghistory:60
 OPTIONS=disclose:yi ya yv yg yc yo
-OPTIONS=cond_held,cond_trap,cond_tethered,cond_paralyzed,cond_sleep,cond_unconscious,cond_woundedlegs,cond_slip,cond_ice,cond_submerged,cond_holding`;
+OPTIONS=cond_held,cond_trap,cond_tethered,cond_paralyzed,cond_sleep,cond_unconscious,cond_woundedlegs,cond_slip,cond_ice,cond_submerged,cond_holding
+BIND=mouse1:mouseaction`;
 
 export class Engine {
   constructor(ui, world) { this.ui = ui; this.world = world; this.q = []; this.wins = {}; this.ext = []; this.mons = []; this.objs = []; this.cmap = []; this.roles = [[], [], [], []]; this.combos = []; this.inv = []; this.st = {}; this.dir = null; this.lines = 0; this.nh = this.port(); }

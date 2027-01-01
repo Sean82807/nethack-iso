@@ -58,6 +58,7 @@ node tools/headless.mjs 3 400 11
 - 주소에 `?wizard`를 붙이면 새 게임이 디버그 모드로 시작합니다. `Ctrl+V`로 층을 옮기고 `Ctrl+F`로 지도를 밝힙니다.
 - 브라우저 콘솔에서 `(await import('./js/sheet.js')).sheet('mon', 0, 60)`을 실행하면 모델을 한눈에 봅니다. `obj`, `feat`, `hero`도 됩니다.
 - `(await import('./js/devtest.js')).soak(50000)`은 무작위로 플레이하며 오류를 찾습니다. `?wizard` 게임에서만 쓰세요.
+- `await (await import('./js/touchtest.js')).touch()`은 휴대폰 크기 화면에서 조이스틱, 탭, 길게 누르기, 확대를 시험합니다.
 
 ## 라이선스
 
