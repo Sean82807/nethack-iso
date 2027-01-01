@@ -52,6 +52,7 @@ python tools/build.py
 ```powershell
 node tools/test_port.mjs save
 node tools/test_port.mjs levels
+node tools/test_port.mjs stairs
 node tools/headless.mjs 3 400 11
 ```
 

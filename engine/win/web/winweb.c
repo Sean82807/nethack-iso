@@ -143,6 +143,7 @@ static struct webcell cells[ROWNO][COLNO];
 static int gbuf_web[ROWNO][COLNO]; /* last print_glyph() per location */
 static int known_bg[ROWNO][COLNO];
 static d_level known_lev = { -1, -1 };
+static d_level gbuf_lev;  /* the level that gbuf_web shows */
 static boolean defs_sent = FALSE;
 static int last_ckpt_dnum = -1, last_ckpt_dlev = -1;
 static long last_ckpt_move = -1L;
@@ -327,6 +328,10 @@ sync_map(void)
         return; /* level isn't there yet */
     if (!defs_sent)
         send_defs();
+    /* goto_level() has moved the hero but not yet redrawn: what is in the
+       buffer is still the level that was left */
+    if (gbuf_lev.dnum != u.uz.dnum || gbuf_lev.dlevel != u.uz.dlevel)
+        return;
     if (known_lev.dnum != u.uz.dnum || known_lev.dlevel != u.uz.dlevel) {
         known_lev = u.uz;
         for (y = 0; y < ROWNO; y++)
@@ -350,6 +355,8 @@ sync_map(void)
                 int b = back_to_glyph(x, y);
 
                 known_bg[y][x] = glyph_is_cmap(b) ? page_cmap(glyph_to_cmap(b)) : -1;
+            } else if (r == GLYPH_UNEXPLORED) {
+                known_bg[y][x] = -1; /* never seen, or forgotten */
             } else if (known_bg[y][x] <= PC_stone && levl[x][y].seenv && !u.uswallow) {
                 /* only on entering a remembered level */
                 switch (svl.lastseentyp[x][y]) {
@@ -617,6 +624,7 @@ web_clear_nhwindow(winid win)
         for (y = 0; y < ROWNO; y++)
             for (x = 0; x < COLNO; x++)
                 gbuf_web[y][x] = GLYPH_UNEXPLORED;
+        gbuf_lev = u.uz;
     }
     wins[win].nitems = 0;
     js_win_clear(win);

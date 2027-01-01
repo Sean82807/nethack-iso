@@ -31,7 +31,7 @@ async function session(files, args, script, setup) {
 process.on('unhandledRejection', e => { console.log('FAIL rejected', e?.stack || e); process.exit(1); });
 setTimeout(() => { console.log('FAIL timeout'); process.exit(1); }, 58000);
 const part = process.argv[2];
-if (part !== 'levels') {
+if (!part || part === 'save') {
   let a, b, crash;
   const f1 = await session({}, ['-uKim'], async (p, snap) => { await p.type('sssssssssssssssssssss' + 's'.repeat(20)); a = { inv: p.S.inv.join(), x: p.S.x, y: p.S.y, st: JSON.stringify(p.S.st) }; crash = snap(); await p.type('S', { yn: () => 'y' }); });
   ok(f1['/play/save/0Kim'] && !f1['/play/0Kim.0'], 'saving leaves a save file and no level files');
@@ -41,7 +41,7 @@ if (part !== 'levels') {
   await session(crash, ['-uKim'], async (p) => { ok(p.S.setup === 0, 'recovery of a killed game succeeds'); await p.type(''); b = { inv: p.S.inv.join(), x: p.S.x, y: p.S.y }; ok(b.inv === a.inv && b.x === a.x, 'recovered hero matches'); },
     M => { const s = M.stringToUTF8, p = M._malloc(32); s('0Kim', p, 32); const r = M._web_recover(p); M._free(p); return r; });
 }
-if (part !== 'save') {
+if (!part || part === 'levels') {
   const names = 'oracle bigrm rogue medusa castle valley juiblex orcus asmodeus baalz wizard1 wizard2 wizard3 fakewiz1 fakewiz2 sanctum knox tower1 tower2 tower3 minefill minetn minend soko1 soko2 soko3 soko4 earth air fire water astral'.split(' ');
   await session({}, ['-uKim', '-D'], async (p) => {
     const h = { yn: q => /die|Do you want/i.test(q) ? 'n' : 'y' }, seen = {};
@@ -57,4 +57,11 @@ if (part !== 'save') {
     ok(reach.size > 15 && !err.length, 'special levels by menu: ' + reach.size + ' ' + [...reach].slice(-4).join(' / ')); if (err.length) console.log(err);
   });
 }
+if (!part || part === 'stairs') await session({}, ['-uKim', '-D'], async p => {
+  // the message about the stairs comes while the old map is still in the buffer: none of it may be taken for the new level
+  const known = () => { const o = new Set(), a = p.S.c; for (let i = 0; i < 80 * 21; i++) if (a[i * 5 + 1] > 0) o.add(i); return o; }, h = { yn: q => /die/i.test(q) ? 'n' : 'y' };
+  await p.type('\x06', h); let bad = [], n = 0;
+  for (const k of '>><>><>>') { const at = () => p.S.lev.dlevel + '/' + p.S.lev.dnum, from = at(); for (let i = 0; i < 12 && at() === from; i++) { await p.type('\x14' + k + '.', h); const b = p.S.c[(p.S.y * 80 + p.S.x) * 5 + 1]; if (k === '>' ? b === 24 || b === 83 : b === 23 || b === 82) await p.type(k, h); } if (at() === from) continue; n++; const a = known(); await p.type('\x12', h); const seen = [...a].filter(i => !(p.S.c[i * 5 + 3] & 1) && p.S.c[i * 5] === p.S.c[5]).length; if (seen) bad.push(k + seen); await p.type('\x06', h); }
+  ok(n > 3 && !bad.length, 'the map starts afresh after ' + n + ' stairs ' + bad.join(' '));
+});
 console.log(fails ? fails + ' FAILED' : 'ALL PASS'); process.exit(fails ? 1 : 0);
