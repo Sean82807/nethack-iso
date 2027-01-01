@@ -1,130 +1,6 @@
-// People: jointed bodies built from smooth surfaces, one costume per role. Same space as build.js: feet on y=0, facing +Z, the right hand at -X.
-import { Build, mix, dark, light, LEG, ARM, TAIL, HEAD, WEAPON, CLOTH } from './build.js';
-import { heldWeapon } from './monsters.js';
-
-const PI = Math.PI, TAU = 2 * PI, INK = 0x1a1226, GOLD = 0xf2c14e, STEEL = 0xc4cfe2, SKIN = 0xeab48c, FUR = 0x8a5f3e, LEATHER = 0x6a3f28;
-const lerp = (a, b, t) => a + (b - a) * t, cl = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { const t = cl((x - a) / (b - a)); return t * t * (3 - 2 * t); }, sp = (x, e) => Math.sign(x) * Math.abs(x) ** e;
-const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k], sub = (a, b) => add(a, b, -1), len = a => Math.hypot(...a) || 1, unit = a => a.map(x => x / len(a)), cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-
-// ---------------------------------------------------------------- shapes
-// a body given by level rings [y, half width, depth in front, depth behind, centre z], bottom to top; e < 1 makes it boxier
-function loft(rings, e = .86) {
-  const n = rings.length - 1, slope = (i, k) => { const a = rings[Math.max(0, i - 1)], b = rings[Math.min(n, i + 1)]; return ((b[k] || 0) - (a[k] || 0)) / (b[0] - a[0] || 1); };
-  const ring = y => { let i = 0; while (i < n - 1 && y > rings[i + 1][0]) i++; const a = rings[i], b = rings[i + 1], h = b[0] - a[0], t = cl((y - a[0]) / h), q = t * t, c = q * t; return [1, 2, 3, 4].map(k => (2 * c - 3 * q + 1) * (a[k] || 0) + (c - 2 * q + t) * h * slope(i, k) + (3 * q - 2 * c) * (b[k] || 0) + (c - q) * h * slope(i + 1, k)); };
-  return { y0: rings[0][0], y1: rings[n][0], ring, at(a, y, g = 0) { const [w, f, k, z] = ring(y), s = sp(Math.sin(a), e), c = sp(Math.cos(a), e); return [s * (w + g), y, z + c * ((Math.cos(a) > 0 ? f : k) + g)]; },
-    front(x, y, g = 0) { const w = ring(y)[0] + g, s = cl(x / w, -.98, .98); return this.at(Math.asin(sp(s, 1 / e)), y, g); } };
-}
-const shell = (b, L, y0, y1, g, color, o = {}) => b.surf(o.seg || 18, o.n || 10, (u, v) => { const y = lerp(y0, y1, v); return L.at(u * TAU, y, typeof g === 'function' ? g(u * TAU, v) : g); }, color, o);
-// a smooth curve through points, t in 0..1
-function curve(P) { const n = P.length - 1; return t => { const x = cl(t) * n, i = Math.min(n - 1, x | 0), f = x - i, a = P[Math.max(0, i - 1)], b = P[i], c = P[i + 1], d = P[Math.min(n, i + 2)]; return [0, 1, 2].map(k => .5 * (2 * b[k] + (c[k] - a[k]) * f + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * f * f + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * f * f * f)); }; }
-// a tube along a curve; r(t) = radius or [across, along ref]; ref = the side its thin axis looks to
-function sweep(b, C, r, color, o = {}) {
-  const t0 = o.t0 ?? 0, t1 = o.t1 ?? 1, ref = o.ref || [0, 0, 1], F = new Map(), frame = t => { let f = F.get(t); if (!f) { const T = unit(sub(C(Math.min(1, t + .01)), C(Math.max(0, t - .01)))), X = unit(cross(ref, T)); F.set(t, f = [C(t), X, cross(T, X)]); } return f; };
-  return b.surf(o.seg || 9, o.n || 8, (u, v) => { const t = lerp(t0, t1, v), [p, X, Y] = frame(t), a = u * TAU, R = r(t, v), A = Array.isArray(R) ? R[0] : R, B = Array.isArray(R) ? R[1] : R; return add(add(p, X, Math.cos(a) * A), Y, Math.sin(a) * B); }, typeof color === 'function' ? (u, v) => color(lerp(t0, t1, v), u) : color, { ...o, w: o.w && ((u, v) => o.w(lerp(t0, t1, v))) });
-}
-// a pointed strand of hair, fur or cloth
-const lock = (b, P, w, color, o = {}) => sweep(b, curve(P), t => { const k = w * (o.blunt ? Math.min(1, (1.02 - t) * 5) : Math.sin(PI * (.26 + .74 * t)) ** .8 + .01); return [k, k * (o.thin ?? .5)]; }, color, { seg: 6, n: 6, ...o });
-// flat painted polygon lying on a surface: no ink, so that small features stay clean
-function decal(b, L, pts, color, o = {}) { const P = pts.map(([x, y]) => L.front(x, y, o.lift ?? .003)), n = P.map((p, i) => unit([p[0] * .5, .05, .1])); let area = 0; pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length]; area += p[0] * q[1] - q[0] * p[1]; }); if (area < 0) P.reverse(); for (let i = 1; i < P.length - 1; i++) b.tri([P[0], P[i], P[i + 1]], [n[0], n[i], n[i + 1]], color, { ...o, ink: 0 }); }
-const stroke = (b, L, pts, w, color, o = {}) => { const C = curve(pts.map(([x, y]) => [x, y, 0])); sweep(b, t => { const p = C(t); return L.front(p[0], p[1], .001); }, t => w * Math.sin(PI * (.12 + .8 * t)), color, { seg: 4, n: 6, ink: 0, ...o }); };
-
-// ---------------------------------------------------------------- body
-// P: w = breadth, arm, leg = thickness, H = hip height, female, pose
-function frameOf(P) {
-  const H = P.H, w = P.w, f = P.female, d = P.depth || 1, k = P.torso || 1, y = v => H + v * k;
-  const T = loft([[y(-.07), .085 * w, .07, .08], [y(-.02), (f ? .128 : .122) * w, .085 * d, .1 * d], [y(.03), (f ? .126 : .126) * w, .085 * d, .096 * d], [y(.10), (f ? .096 : .117) * w, .077 * d, .08 * d], [y(.18), (f ? .113 : .137) * w, (f ? .09 : .092) * d, .086 * d], [y(.265), (f ? .139 : .172) * w, (f ? .122 : .116) * d, .1 * d], [y(.33), (f ? .143 : .182) * w, (f ? .1 : .108) * d, .102 * d, -.004], [y(.385), (f ? .125 : .158) * w, .074 * d, .088 * d, -.008], [y(.42), (f ? .07 : .09) * w, .054, .066, -.006], [y(.445), .047 * (w * .4 + .6), .046, .05, 0], [y(.52), .044 * (w * .4 + .6), .044, .046, .01]], .84);
-  const sx = (f ? .152 : .19) * w, sy = y(.355), hy = y(.445) + .158, hz = .018;
-  return { T, H, w, y, sx, sy, hy, hz, neck: [0, y(.44), 0], S: s => [s * sx, sy, -.008] };
-}
-const limbW = (a, c) => t => smooth(a, c, t);
-const ROUND = (A, B, C) => curve([A, add(A, sub(B, A), .5), B, add(B, sub(C, B), .5), C]);
-function legs(b, P, F, look) {
-  b.both(s => {
-    const st = P.stance[s > 0 ? 1 : 0], k = F.H / .56, hip = [s * .066 * F.w, F.H, 0], an = [s * st[0], .085, st[1]], mid = add(hip, sub(an, hip), .47), kn = add(mid, [s * .012, 0, .034]), C = ROUND(hip, kn, an), q = P.leg, o = { a: LEG, ph: s > 0 ? 0 : PI, piv: hip, joint: [kn[0], kn[1], kn[2] - .03], w: limbW(.42, .58), seg: 10, amp: P.stride || 1 };
-    const r = t => q * (t < .5 ? lerp(.083, .054, smooth(0, .5, t)) : lerp(.054, .033, smooth(.62, 1, t)) + .011 * Math.sin(PI * cl((t - .5) * 2.4)));
-    sweep(b, C, r, look.leg, { ...o, n: 14 }); look.more?.(s, C, r, o);
-    // foot: heel to toe, turned a little outwards
-    const yaw = s * st[2], cs = Math.cos(yaw), sn = Math.sin(yaw), g = look.foot || 1, L = loft([[0, .044, .135, .05], [.022, .05, .142, .054], [.05, .045, .105, .05], [.082, .038, .05, .045], [.12, .037, .04, .042]], .8), cap = look.shoe;
-    b.surf(12, 7, (u, v) => { const p = v < .08 ? L.at(u * TAU, .0) : L.at(u * TAU, lerp(0, .12, (v - .08) / .92)), m = v < .01 ? 0 : 1, x = p[0] * g * m, z = p[2] * g * m; return [an[0] + x * cs + z * sn, p[1] * (.9 + .1 * g), an[2] + z * cs - x * sn]; }, (u, v) => v < .3 ? dark(cap, .35) : cap, { ...o, w: () => 1 });
-  });
-}
-// one arm; look(C, r, o) dresses it. Returns the grip
-function arm(b, P, F, s, [E, W], skin, look) {
-  const S = F.S(s), C = ROUND(S, E, W), q = P.arm, o = { a: ARM, ph: s > 0 ? PI : 0, piv: S, joint: E, w: limbW(.42, .58), seg: 9, amp: P.armAmp?.[s > 0 ? 1 : 0] ?? .8 };
-  const r = t => q * (t < .5 ? .05 + .012 * Math.sin(PI * cl(t * 2.1)) - .012 * smooth(.3, .5, t) : .038 + .012 * Math.sin(PI * cl((t - .46) * 2.1)) - .01 * smooth(.7, 1, t));
-  sweep(b, C, r, skin, { ...o, n: 14 });
-  const d = unit(sub(W, E)), h = add(W, d, .03), g = look.glove ?? (typeof skin === 'function' ? skin(1) : skin), k = Math.sqrt(q);
-  b.ball(h, [.036 * k, .04 * k, .043 * k], g, { ...o, w: 1, seg: 9 }); b.ball(add(h, [-s * .026 * k, .012, .026 * k]), [.017 * k, .024 * k, .02 * k], g, { ...o, w: 1, seg: 6, ink: .3 });
-  look.more?.(C, r, o, h); return { grip: h, E, S, o };
-}
-// like b.group, but the joints given in o stay where they are
-function put(b, f, xf, o) { const n = b.v.length, m = b.b.length; b.group(f, xf); for (let i = n; i < b.v.length; i++) b.v[i] = o.piv[i % 3]; for (let i = m; i < b.b.length; i += 4) for (let k = 0; k < 3; k++) b.b[i + k] = (o.joint || [0, 0, 0])[k]; }
-const nod = F => { const a = -.13, [, y] = F.neck; return { r: [a, 0, 0], at: [0, y - y * Math.cos(a), -y * Math.sin(a)] }; }; // the face looks up a little, towards the camera
-const shoulderCap = (b, F, s, r, color, o) => b.ball(add(F.S(s), [s * .006, -.004, 0]), r, color, { ...o, w: 0, seg: 10 });
-const cuff = (b, C, r, o, t0, t1, g, color, rim, e = .25) => sweep(b, C, (t, v) => r(t) + g * (1 + (v < .02 || v > .98 ? -1 : 0)), t => { const v = (t - t0) / (t1 - t0); return rim !== undefined && (v < e || v > 1 - e) ? rim : typeof color === 'function' ? color(v) : color; }, { ...o, t0, t1, n: 9 });
-
-function hold(b, F, A, kind, r, c = {}, o = {}) {
-  const n = b.a.length, m = b.b.length; b._mark = n; const long = { spear: 1, trident: 1, polearm: 1, quarterstaff: 1 }[kind];
-  if (o.make) b.group(o.make, { at: A.grip, r }); else { heldWeapon(b, kind, A.grip, { piv: A.S, r, ph: A.o.ph }, c); if (long) b.group(B => { const q = kind === 'quarterstaff' ? .035 : .024; B.cyl([0, -.82, 0], q, q, .3, c.wood || 0x8a5530); }, { at: A.grip, r }); }
-  for (let i = n; i < b.a.length; i += 3) { b.a[i] = WEAPON; b.a[i + 1] = A.o.ph; b.a[i + 2] = A.o.amp; for (let k = 0; k < 3; k++) b.v[i + k] = A.S[k]; }
-  for (let i = m; i < b.b.length; i += 4) { b.b[i] = A.E[0]; b.b[i + 1] = A.E[1]; b.b[i + 2] = A.E[2]; b.b[i + 3] = 1; }
-}
-// how the right arm carries each kind of weapon: elbow and wrist from the shoulder, turn of the weapon, then the swing (see uSwing)
-const CARRY = {
-  shoulder: { E: [-.05, -.17, .05], W: [.03, -.05, .17], r: [-.86, 0, .16], swing: [-.25, .5, 1.9, -.5] },
-  tall: { E: [-.07, -.175, .0], W: [-.10, -.10, .155], r: [.04, 0, .05], swing: [.25, -.7, 1.2, -.35] },
-  ready: { E: [-.075, -.18, -.05], W: [-.115, -.245, .115], r: [.95, 0, .32], swing: [-1.9, -.6, .95, -.4] },
-  bow: { E: [-.085, -.18, .0], W: [-.12, -.24, .14], r: [.1, 0, .1], swing: [0, -1.1, 0, -.3] },
-  empty: { E: [-.07, -.19, -.03], W: [-.085, -.34, .05], r: [0, 0, 0], swing: [.5, -1.5, -.2, -.45] },
-};
-const carryOf = k => !k ? 'empty' : /greatsword|battleaxe/.test(k) ? 'shoulder' : /spear|staff|trident|polearm/.test(k) ? 'tall' : /bow/.test(k) ? 'bow' : 'ready';
-
-// ---------------------------------------------------------------- head
-function head(b, P, F, f) {
-  const r = P.head || .132, y = v => F.hy + v * r, N = { a: HEAD, piv: F.neck }, j = P.female ? .88 : f.jaw || 1, z = F.hz, sk = f.skin;
-  const L = loft([[y(-1.12), .03 * r, .03 * r, .03 * r, z + .42 * r], [y(-1.06), .26 * r * j, .26 * r, .2 * r, z + .38 * r], [y(-.86), .5 * r * j, .5 * r, .5 * r, z + .27 * r], [y(-.5), .74 * r * (j * .5 + .5), .74 * r, .72 * r, z + .12 * r], [y(-.05), .87 * r, .88 * r, .9 * r, z], [y(.35), .9 * r, .9 * r, .97 * r, z - .03 * r], [y(.72), .72 * r, .72 * r, .8 * r, z - .06 * r], [y(.95), .38 * r, .38 * r, .44 * r, z - .06 * r], [y(1.03), .02 * r, .02 * r, .02 * r, z - .06 * r]], .92);
-  const X = v => v * r, q = (x, v) => [X(x), y(v)];
-  shell(b, L, L.y0, L.y1, 0, sk, { ...N, n: 14, seg: 18, up: .34 });
-  const shadow = mix(sk, 0x7a2c3c, .42), eye = f.eye ?? 0x3a5a8c, line = 0x2a1620, brow = f.brow ?? (f.hair !== undefined ? dark(f.hair, .45) : line), a = f.mean ? .1 : -.02;
-  b.both(s => {
-    const E = pts => pts.map(([x, v]) => q(s * x, v));
-    decal(b, L, E([[.13, .02], [.6, .1], [.58, -.2], [.3, -.28], [.15, -.2]]), shadow, { ...N, lift: .002 }); // socket
-    decal(b, L, E([[.17, -.09], [.3, .01], [.52, .02], [.58, -.04], [.46, -.16], [.26, -.16]]), 0xfff6ea, { ...N, glow: .3, lift: .004 });
-    decal(b, L, E([[.28, .03], [.44, .04], [.45, -.09], [.39, -.16], [.31, -.15], [.27, -.07]]), f.eyeGlow ? eye : dark(eye, .5), { ...N, glow: f.eyeGlow ? 1 : .1, lift: .0055 });
-    decal(b, L, E([[.13, -.06], [.3, .09], [.54, .1], [.68, .04 + (P.female ? .06 : 0)], [.53, .03], [.3, .015]]), line, { ...N, lift: .0065 }); // lid
-    decal(b, L, E([[.1, .15 - a], [.13, .28 - a], [.45, .36 + a * .4], [.74, .24 + a], [.46, .25 + a * .4]].map(([x, v]) => [x, P.female ? v + .02 : v])), brow, { ...N, lift: .007 });
-    if (!f.noEars) { const e = f.ears === 'point'; lock(b, [L.at(s * 1.55, y(-.16), -.004), add(L.at(s * 1.6, y(.02), 0), [s * .012, 0, -.01]), add(L.at(s * 1.75, y(.14), 0), [s * (e ? .075 : .016), e ? .03 : .008, -.02 - (e ? .03 : 0)])], r * .2, sk, { ...N, ref: [s, 0, .2], ink: .5, blunt: !e }); }
-  });
-  // nose: a ridge with a lit and a shaded side
-  const nb = L.front(0, y(.06), .002), nt = add(L.front(0, y(-.3), 0), [0, 0, r * .26]), nd = L.front(0, y(-.4), 0); b.both(s => { const nl = L.front(s * X(.17), y(-.36), .0), n = unit([s * .8, .25, .6]), t = s > 0 ? [nb, nt, nl] : [nb, nl, nt], u = s > 0 ? [nl, nt, nd] : [nl, nd, nt]; b.tri(t, [n, n, n], sk, { ...N, ink: 0 }); b.tri(u, [[0, -.6, .6], [0, -.6, .6], [0, -.6, .6]], shadow, { ...N, ink: 0 }); });
-  if (!f.beard) { const m = P.female ? .17 : .22, d = f.mean ? -.03 : .02; decal(b, L, [q(-m, -.62 + d), q(0, -.6), q(m, -.62 + d), q(m * .5, P.female ? -.71 : -.68), q(-m * .5, P.female ? -.71 : -.68)], P.female ? 0xb04050 : dark(shadow, .35), { ...N, lift: .003 }); }
-  if (f.tusks) b.both(s => b.cone(L.front(s * X(.24), y(-.68), .0), r * .07, r * .3, 0xefe3c4, { ...N, ink: .4 }));
-  return { L, r, y, N, X, q, sk };
-}
-// hair close to the skull, from a hairline e(angle) in head units up to the crown
-const cap = (b, h, e, g, color, o = {}) => b.surf(20, 8, (u, v) => { const a = u * TAU, y = lerp(e(a), 1.03, Math.sin(v * PI / 2)), p = h.L.at(a, h.y(y), g * h.r * (.55 + .45 * Math.min(1, v * 4)) * Math.sqrt(1 - v ** 5)); return [p[0], p[1] + g * h.r * .9 * v, p[2]]; }, color, { ...h.N, ...o });
-const hairline = (front, side, back) => a => { const c = Math.cos(a); return c > .45 ? lerp(side, front, smooth(.45, .8, c)) : lerp(back, side, smooth(-.5, .45, c)); };
-const onHead = (h, a, v, g = 0) => h.L.at(a, h.y(v), g * h.r);
-
-// ---------------------------------------------------------------- cloth
-function cloak(b, F, c, inner, o = {}) {
-  const top = F.y(.40), bot = o.len ?? .05, W = F.sx, N = { a: TAIL, amp: .32, piv: [0, top, -.04], open: true }, f = g => (u, v) => { const t = (u - .5) * 2, fold = Math.cos(t * PI * 3.5) * .022 * v ** .7, half = lerp(W * .98, W * 1.05 + .12, v ** .8), a = t * lerp(1.5, 1.15, v), y = lerp(top + .02 * (1 - t * t), bot + .03 * Math.abs(t), v); return [Math.sin(a) / Math.sin(1.5) * half * (1 + g * .4), y, -(.05 + .055 * smooth(0, .14, v) + .07 * v + .07 * v * v) * (.45 + .55 * Math.cos(a)) - .045 - fold - g]; };
-  b.surf(20, 9, f(.008), (u, v) => o.trim !== undefined && v > .93 ? o.trim : c, N); b.surf(20, 9, f(-.002), inner, { ...N, flip: true });
-}
-// skirt or robe hanging from the waist; folds deepen towards the hem
-function drape(b, F, y0, y1, r0, r1, color, o = {}) {
-  const n = o.folds ?? 9, dz = o.dz ?? .82; b.surf(o.seg || 36, o.n || 8, (u, v) => { const a = u * TAU, k = v, f = 1 + (o.deep ?? .07) * (1 - k) * Math.cos(a * n + (o.ph || 0)), R = lerp(r1, r0, k ** (o.pow ?? .8)) * f; return [Math.sin(a) * R, lerp(y1 + (o.ragged ? .03 * Math.cos(a * n * 2) : 0), y0, k), Math.cos(a) * R * dz + (o.z || 0)]; }, color, { a: CLOTH, piv: [0, F.H, 0], ...o });
-  if (o.lining !== undefined) b.surf(o.seg || 36, 2, (u, v) => { const a = u * TAU, R = lerp(r1, r0, (v * .4) ** .8) * .95; return [Math.sin(a) * R, lerp(y1 + .004, y0, v * .4), Math.cos(a) * R * dz + (o.z || 0)]; }, o.lining, { a: CLOTH, piv: [0, F.H, 0], flip: true, ink: 0 });
-}
-const fluff = (b, pts, r, color, o = {}) => pts.forEach((p, i) => b.ball(p, [r * (1 + .18 * (i % 2)), r * .85, r], i % 3 ? color : light(color, .18), { seg: 7, ink: .75, ...o }));
-const belt = (b, F, y0, y1, g, color, rim) => shell(b, F.T, F.y(y0), F.y(y1), (a, v) => g * (v < .02 || v > .98 ? 0 : 1), (u, v) => rim !== undefined && (v < .22 || v > .78) ? rim : color, { n: 7, ink: .6 });
-
-// ---------------------------------------------------------------- costumes
-const isMail = s => /plate|mail|splint|bronze|mithril/.test(s || ''), metal = s => /bronze/.test(s) ? 0xd09a50 : /crystal/.test(s) ? 0xc0f4ff : /mithril/.test(s) ? 0xe8f4ff : /ring|chain|orc/.test(s) ? 0x8a93a8 : STEEL;
-function shieldOn(b, F, A, s, o = {}) {
-  const c = o.c ?? 0xb23a3a, c2 = o.c2 ?? 0xe9dcc0, R = o.R || .2, rim = o.rim ?? GOLD, N = { ...A.o, w: 1, amp: A.o.amp };
-  put(b, B => { B.surf(24, 9, (u, v) => { const a = u * TAU, k = 1 - v, q = R * k; return [Math.sin(a) * q, -Math.cos(a) * q, .055 * (1 - k * k) + (k > .999 ? -.012 : 0)]; }, (u, v) => v < .16 ? rim : o.plain ? c : (Math.floor(u * 4) & 1) ? c : c2, N); B.ball([0, 0, .05], [.05, .05, .032], rim, N); B.surf(24, 1, (u, v) => { const a = u * TAU; return [Math.sin(a) * R * v, -Math.cos(a) * R * v, -.012]; }, 0x5a3826, N); }, { at: add(A.grip, [s * .01, .025, .05]), r: [-.08, s * .5, 0] }, A.o);
-}
+// People: one costume per role, drawn on the jointed figure of figure.js.
+import { Build, mix, dark, light, TAIL, CLOTH } from './build.js';
+import { PI, TAU, INK, GOLD, STEEL, SKIN, FUR, LEATHER, RED, lerp, cl, smooth, add, len, unit, cross, shell, curve, sweep, lock, decal, stroke, frameOf, legs, arm, put, nod, shoulderCap, cuff, hold, CARRY, carryOf, head, cap, hairline, onHead, cloak, drape, fluff, belt, isMail, metal, shieldOn, pauldron, helmet, armour, muscles, strap, fullBeard, bell, mantle, hairBack, hairSides, pointedHat, paint, disc, raised, arms, wrap, panel, gown, bangs, shortHair, stubble, brimHat, hood } from './figure.js';
 
 function valkyrie(b, P, F, g, eq) {
   const blue = 0x3f66b4, deep = 0x274480, cream = 0xe6d9be, st = /leather/.test(eq?.armor) ? 0xa9793f : metal(eq?.armor), T = F.T;
@@ -138,7 +14,7 @@ function valkyrie(b, P, F, g, eq) {
   belt(b, F, .035, .085, .018, LEATHER, GOLD); b.ball([0, F.y(.06), T.ring(F.y(.06))[1] + .016], [.03, .027, .012], GOLD, { ink: .5 });
   const k = carryOf(P.weapon), K = CARRY[k], look = { glove: 0x6a4a36, more: (C, r, o) => { cuff(b, C, r, o, .2, .36, .006, blue, blue); cuff(b, C, r, o, .62, .95, .012, st, GOLD, .16); } };
   const R = arm(b, P, F, -1, [add(F.S(-1), K.E), add(F.S(-1), K.W)], g.skin, look), sh = P.shield, Lf = arm(b, P, F, 1, sh ? [add(F.S(1), [.06, -.18, .02]), add(F.S(1), [.02, -.17, .17])] : [add(F.S(1), [.07, -.19, -.02]), add(F.S(1), [.075, -.33, .07])], g.skin, look);
-  b.both(s => { const o = (s < 0 ? R : Lf).o, c = add(F.S(s), [s * .012, .006, 0]); shoulderCap(b, F, s, .056, blue, o); for (let i = 1; i >= 0; i--) put(b, B => B.surf(12, 6, (u, v) => { const a = u * TAU, t = v * PI * .5, q = .078 - i * .004; return [Math.sin(a) * Math.cos(t) * q, Math.sin(t) * q * .82, Math.cos(a) * Math.cos(t) * q * 1.06]; }, (u, v) => v < .2 ? GOLD : st, { ...o, w: 0 }), { at: add(c, [s * .014 * i, -.026 * i, 0]), r: [0, 0, -s * (.5 + .22 * i)] }, o); });
+  b.both(s => { const o = (s < 0 ? R : Lf).o, c = add(F.S(s), [s * .012, .006, 0]); shoulderCap(b, F, s, .056, blue, o); pauldron(b, c, s, o, st); });
   if (P.weapon) hold(b, F, R, P.weapon, K.r, { metal: 0xdfe8f6 }); if (sh) shieldOn(b, F, Lf, 1, P.shield);
   cloak(b, F, 0x7fb2e2, deep, { trim: 0xf4f0e6, len: .1 });
   const fur = []; for (let i = 0; i < 15; i++) { const a = .95 + i / 14 * (TAU - 1.9); fur.push(add(T.at(a, F.y(.41), .01), [0, .008, 0])); } fluff(b, fur, .027, 0xf1eadd);
@@ -147,7 +23,7 @@ function valkyrie(b, P, F, g, eq) {
   // braids, falling forward over the shoulders
   b.both(s => { const a = onHead(h, s * 1.75, -.45, .05), C = curve([a, add(a, [s * .03, -.07, .02]), add(T.at(s * .95, F.y(.33), .05), [0, 0, 0]), T.at(s * .62, F.y(.24), .05), T.at(s * .55, F.y(.14), .055)]); sweep(b, C, t => h.r * (.23 - .07 * t) * (.78 + .32 * Math.abs(Math.sin(t * PI * 6))), t => t > .9 ? GOLD : Math.floor(t * 6) % 2 ? hair : light(hair, .14), { a: TAIL, amp: .12, piv: a, seg: 8, n: 26, ink: .7 }); });
   if (P.helm) { // winged helmet
-    cap(b, h, hairline(.42, .12, -.5), .2, st, { ink: 1 }); b.surf(22, 3, (u, v) => { const a = u * TAU, e = hairline(.42, .12, -.5)(a), p = h.L.at(a, h.y(e + .2 * v), h.r * (.24 + .03 * Math.sin(PI * v))); return [p[0], p[1] + h.r * .03, p[2]]; }, GOLD, { ...h.N, ink: .5 });
+    helmet(b, h, hairline(.42, .12, -.5), st, GOLD);
     decal(b, { front: (x, y, l) => h.L.front(x, y, h.r * .2 + l) }, [h.q(-.1, .6), h.q(0, .2), h.q(.1, .6), h.q(0, .82)], GOLD, h.N);
     b.both(s => { const a = onHead(h, s * 1.5, .45, .26); b.ball(a, [.02, .034, .034], GOLD, { ...h.N, ink: .6, seg: 8 }); for (let i = 0; i < 4; i++) { const L = h.r * (1.75 - i * .3), up = 1.05 - i * .34; lock(b, [add(a, [s * (.012 + i * .003), .012 - i * .012, -.004]), add(a, [s * (.032 + .006 * i), L * .5 * Math.sin(up), -L * .5 * Math.cos(up)]), add(a, [s * .026, L * Math.sin(up + .15), -L * Math.cos(up + .15)])], h.r * .19, i % 2 ? 0xdfe6f2 : 0xffffff, { ...h.N, ref: [s, 0, .15], thin: .3, n: 6, ink: .6 }); } });
   }
@@ -161,14 +37,14 @@ function barbarian(b, P, F, g, eq) {
     cuff(b, C, r, o, .60, .97, .016, v => Math.floor(v * 7) % 2 ? LEATHER : FUR, FUR, .1); const top = []; for (let i = 0; i < 10; i++) { const a = i / 10 * TAU, q = C(.6), R = r(.6) + .016; top.push([q[0] + Math.sin(a) * R, q[1], q[2] + Math.cos(a) * R]); } top.forEach((p, i) => lock(b, [add(p, [0, .012, 0]), add(p, [(p[0] - C(.6)[0]) * .3, -.02, (p[2] - C(.6)[2]) * .3]), add(p, [(p[0] - C(.6)[0]) * .22, -.062, (p[2] - C(.6)[2]) * .22])], .024, i % 2 ? FUR : light(FUR, .2), { ...o, w: () => 1, ink: .3, ref: unit([p[0] - C(.6)[0], 0, p[2] - C(.6)[2] + 1e-4]) })); } });
   const band = P.female && !mail;
   shell(b, T, T.y0, T.y1, 0, (u, v) => { const y = lerp(T.y0, T.y1, v); return band && y > F.y(.2) && y < F.y(.325) ? LEATHER : sk; }, { n: 20, seg: 22 });
-  if (mail) { const c = metal(eq.armor); shell(b, T, F.y(.0), F.y(.39), (a, v) => v < .02 || v > .98 ? .001 : .012, (u, v) => v < .07 || v > .93 ? LEATHER : !/ring|chain|scale|mithril|orc/.test(eq.armor) ? c : (Math.floor(u * 44) + Math.floor(v * 22)) % 2 ? c : dark(c, .22), { n: 22, seg: 44 }); }
-  else { const y = F.y, S = (p, w = .0055) => b.both(s => stroke(b, T, p.map(([x, v]) => [s * x * F.w, y(v)]), w, mus)); stroke(b, T, [[0, y(.34)], [0, y(.28)], [0, y(.23)]], .005, mus); if (!P.female) S([[.006, .232], [.05, .218], [.1, .235], [.135, .28]], .007); stroke(b, T, [[0, y(.2)], [0, y(.12)], [0, y(.06)]], .0045, mus); S([[.01, .178], [.03, .174], [.052, .18]]); S([[.01, .133], [.03, .129], [.05, .135]]); S([[.055, .2], [.064, .13], [.05, .065]], .004); S([[.02, .385], [.06, .392], [.11, .4]], .005); }
+  if (mail) { armour(b, F, eq.armor); }
+  else { muscles(b, P, F, mus); }
   // fur kilt: an under layer and ragged locks
   drape(b, F, F.y(.04), F.H - .17, .15 * F.w * .9, .2 * F.w * .9, furD, { folds: 7, deep: .05, lining: dark(FUR, .6), amp: 1.4 });
   for (let j = 1; j >= 0; j--) for (let i = 0; i < 16; i++) { const a = (i + j * .5) / 16 * TAU, R = t => lerp(.142, .205, t) * F.w * .9, p = (t, y) => [Math.sin(a) * R(t), y, Math.cos(a) * R(t) * .84]; lock(b, [p(0, F.y(.055) - j * .07), p(.35, F.y(0) - j * .07), p(.75 + j * .2, F.H - .1 - j * .075 - (i % 3) * .012)], .037, (i + j) % 3 === 0 ? light(FUR, .22) : (i + j) % 3 === 1 ? FUR : dark(FUR, .12), { a: CLOTH, piv: [0, F.H, 0], ref: unit([Math.sin(a), 0, Math.cos(a)]), ink: .5, n: 4, amp: 1.4 }); }
   belt(b, F, .015, .09, .024, LEATHER, 0x8a5a34); const bz = T.ring(F.y(.05))[1]; b.ball([0, F.y(.052), bz + .022], [.046, .04, .016], brow, { ink: .7 }); b.ball([0, F.y(.052), bz + .036], [.022, .02, .01], RED, { ink: 0 });
   // strap across the chest
-  const st = curve([[.13 * F.w, F.y(.385), 0], [.05 * F.w, F.y(.3), 0], [-.05 * F.w, F.y(.2), 0], [-.11 * F.w, F.y(.1), 0]]); for (const back of [0, 1]) sweep(b, t => { const p = st(t), q = T.front(p[0], p[1], mail ? .018 : .006); return back ? [q[0], q[1], -q[2] - .005] : q; }, () => [.02, .007], LEATHER, { n: 10, seg: 6, ref: [0, 0, back ? -1 : 1], ink: .5 }); b.ball(T.front(.05 * F.w, F.y(.3), mail ? .026 : .014), [.024, .024, .01], brow, { ink: .5 });
+  strap(b, F, mail ? .018 : .006, LEATHER); b.ball(T.front(.05 * F.w, F.y(.3), mail ? .026 : .014), [.024, .024, .01], brow, { ink: .5 });
   const k = carryOf(P.weapon), K = CARRY[k], look = { more: (C, r, o) => { cuff(b, C, r, o, .62, .95, .011, v => Math.floor(v * 8) % 3 === 1 ? 0x8a5a34 : LEATHER, brow, .1); cuff(b, C, r, o, .22, .29, .007, brow); } };
   const R = arm(b, P, F, -1, [add(F.S(-1), K.E.map(x => x * 1.08)), add(F.S(-1), K.W.map(x => x * 1.08))], sk, look), Lf = arm(b, P, F, 1, [add(F.S(1), [.1, -.18, -.02]), add(F.S(1), [.085, -.31, .1])], sk, look);
   shoulderCap(b, F, -1, [.07, .072, .07], sk, R.o); shoulderCap(b, F, 1, [.07, .072, .07], sk, Lf.o);
@@ -188,13 +64,11 @@ function barbarian(b, P, F, g, eq) {
   if (!P.helm) for (let i = 0; i < 5; i++) { const x = (i - 2) / 2, r = h.r, p = [x * r * .5, h.y(.98), F.hz + r * .22]; lock(b, [p, add(p, [x * r * .1, r * .34, -r * .22]), add(p, [x * r * .2, r * .3, -r * .8]), add(p, [x * r * .3, -r * .12 - (i % 2) * r * .1, -r * 1.35])], r * .32, i % 2 ? light(hair, .15) : hair, { ...h.N, ref: [x * .2, 1, .2], ink: .55, n: 7 }); }
   if (!P.helm) for (let i = 0; i < 7; i++) { const a = PI + (i - 3) * .5, p = onHead(h, a, .9, .0), d = [Math.sin(a), 0, Math.cos(a)], r = h.r; lock(b, [p, add(add(p, d, r * .25), [0, r * .3, 0]), add(add(p, d, r * .62), [0, r * .12, 0]), add(add(p, d, r * .85), [0, -r * .5, 0])], r * .36, i % 2 ? hair : light(hair, .15), { ...h.N, ref: unit(add(d, [0, .9, 0])), ink: .55, n: 7 }); }
   b.both(s => strand(s * 1.35, .3, 1.15, .24, .14, light(hair, .1)));
-  if (g.beard !== undefined) { const r = h.r, c = g.beard; b.surf(14, 6, (u, v) => { const a = lerp(-1.5, 1.5, u), t = Math.abs(a) / 1.5, y = lerp(-1.18 + .25 * t, lerp(-.66, -.1, smooth(.25, 1, t)), v), p = h.L.at(a, h.y(Math.max(-1.05, y)), r * .1 * Math.sin(PI * cl(v * .8 + .1)) + .002); return [p[0], h.y(y), p[2]]; }, c, { ...h.N, open: true, ink: .6 });
-    for (let i = -2; i <= 2; i++) { const p = onHead(h, i * .36, -.85, .06); lock(b, [p, add(p, [0, -r * .3, r * .08]), add(p, [-i * r * .07, -r * (.72 - Math.abs(i) * .12), r * .02])], r * .23, i % 2 ? c : light(c, .15), { ...h.N, ref: [i * .3, 0, 1], ink: .5 }); } b.both(s => lock(b, [onHead(h, s * .03, -.43, .1), onHead(h, s * .3, -.5, .12), onHead(h, s * .52, -.78, .1)], r * .13, light(c, .1), { ...h.N, ref: [s * .3, 0, 1], ink: .3 })); }
+  if (g.beard !== undefined) { fullBeard(b, h, g.beard); }
   if (P.helm) { cap(b, h, hairline(.5, .15, -.35), .22, STEEL); b.surf(22, 3, (u, v) => { const a = u * TAU, p = h.L.at(a, h.y(hairline(.5, .15, -.35)(a) + .18 * v), h.r * (.25 + .03 * Math.sin(PI * v))); return [p[0], p[1] + h.r * .03, p[2]]; }, brow, { ...h.N, ink: .5 }); b.both(s => { const a = onHead(h, s * 1.4, .6, .2); sweep(b, curve([a, add(a, [s * .08, .01, 0]), add(a, [s * .12, .08, .01]), add(a, [s * .1, .15, .03])]), t => h.r * .2 * (1.02 - t), t => t < .2 ? brow : 0xefe3c4, { ...h.N, n: 8, seg: 8, ink: .7 }); }); }
   }, nod(F));
   return K.swing;
 }
-const RED = 0xc8323a;
 
 function wizard(b, P, F, g, eq) {
   const robe = 0x3b3aa6, deep = 0x24205e, lilac = 0x7a5fd0, T = F.T, cloakC = !eq || eq.cloak ? 0x54409e : undefined, hem = .012, r1 = .225, r0 = .128;
@@ -209,40 +83,247 @@ function wizard(b, P, F, g, eq) {
   b.box([-.165, F.H - .06, .05], [.035, .12, .09], 0x8a3a2c, { a: CLOTH, piv: [0, F.H, 0], r: [0, .3, .1], ink: .7 }); b.box([-.182, F.H - .035, .05], [.012, .07, .05], GOLD, { a: CLOTH, piv: [0, F.H, 0], r: [0, .3, .1], ink: 0 });
   const under = t => t < .8 ? robe : g.skin, k = carryOf(P.weapon), K = CARRY[k], R = arm(b, P, F, -1, [add(F.S(-1), K.E), add(F.S(-1), K.W)], under, {}), Lf = arm(b, P, F, 1, P.shield ? [add(F.S(1), [.06, -.18, .02]), add(F.S(1), [.02, -.17, .17])] : [add(F.S(1), [.075, -.17, .02]), add(F.S(1), [.1, -.135, .18])], under, {});
   for (const A of [R, Lf]) { // bell sleeves
-    const s = A === R ? -1 : 1, W = sub(A.grip, unit(sub(A.grip, A.E)).map(x => x * .03)), C = ROUND(A.S, A.E, W), dn = [0, -1, 0]; shoulderCap(b, F, s, .06, robe, A.o);
-    const rr = t => t < .5 ? .07 : lerp(.07, .1, smooth(.5, .95, t)); sweep(b, t => add(C(t), dn, .035 * smooth(.5, .95, t)), t => [rr(t) * 1.05, rr(t) * .8], t => t > .87 ? GOLD : robe, { ...A.o, t0: .02, t1: .94, n: 16, seg: 12, ref: [1, 0, 0] });
-    sweep(b, t => add(C(t), dn, .035 * smooth(.5, .95, t)), t => [rr(t), rr(t) * .75], deep, { ...A.o, t0: .7, t1: .935, n: 4, seg: 12, ref: [1, 0, 0], flip: true, ink: 0 }); }
+    bell(b, F, A, A === R ? -1 : 1, robe, deep); }
   const staff = B => { B.tube([[0, -.72, 0], [.008, -.3, .006], [-.006, .1, 0], [.006, .42, 0], [0, .62, 0]], t => .019 + .008 * t, 0x7a4a2e); B.cyl([0, .28, 0], .031, .031, .03, GOLD, { ink: .6 }); [0, 1, 2].forEach(i => { const a = i * TAU / 3 + .4, c = Math.sin(a), d = Math.cos(a); B.tube([[0, .58, 0], [c * .065, .66, d * .065], [c * .075, .76, d * .075], [c * .03, .85, d * .03]], [.021, .006], 0x8a5836, { ink: .7 }); }); B.lathe([0, .655, 0], [[0, 0], [.044, .05], [.04, .085], [0, .15]], 0x7df0e6, { glow: 1, seg: 6, ink: .5 }); };
   if (P.weapon) hold(b, F, R, P.weapon, K.r, {}, P.weapon === 'staff' ? { make: staff } : {});
   if (P.shield) shieldOn(b, F, Lf, 1, P.shield);
   // mantle
-  b.surf(28, 5, (u, v) => { const a = u * TAU, y = lerp(F.y(.27), F.y(.435), v), w = lerp(F.sx + .075, .06, v ** 1.25), d = lerp(.135, .058, v ** 1.2); return [Math.sin(a) * w, y + .014 * Math.cos(a * 8) * (1 - v), Math.cos(a) * d - .005]; }, (u, v) => v < .2 ? GOLD : cloakC ?? lilac, { ink: 1 });
+  mantle(b, F, cloakC ?? lilac);
   if (cloakC !== undefined) cloak(b, F, cloakC, deep, { trim: GOLD, len: .07 });
   b.group(() => { const h = head(b, P, F, { ...g, brow: g.hair }), r = h.r, hair = g.hair;
   cap(b, h, hairline(.55, -.2, -.9), .05, hair);
-  for (let i = 0; i < 9; i++) { const a = PI + (i - 4) * .36, p = onHead(h, a, .0, .06), d = [Math.sin(a), 0, Math.cos(a)], L = P.female ? 2.9 : 1.9; lock(b, [p, add(add(p, d, r * .22), [0, -r * .5, 0]), add(add(p, d, r * .3), [0, -r * L * .6, 0]), add(add(p, d, r * .26), [0, -r * (L + (i % 2) * .25), 0])], r * .34, i % 2 ? hair : dark(hair, .1), { ...h.N, ref: unit(d), ink: .55, n: 7 }); }
-  b.both(s => lock(b, [onHead(h, s * .75, .5, .06), onHead(h, s * 1.1, 0, .12), onHead(h, s * 1.12, -.6, .16), onHead(h, s * 1.0, -1.05, .3)], r * .22, hair, { ...h.N, ref: [s, 0, .5], ink: .5 }));
+  hairBack(b, h, hair, P.female ? 2.9 : 1.9);
+  hairSides(b, h, hair);
   if (g.beard !== undefined) { const c = g.beard, z = F.hz; b.surf(14, 5, (u, v) => { const a = lerp(-1.5, 1.5, u), t = Math.abs(a) / 1.5, y = lerp(-1.1 + .2 * t, lerp(-.66, -.05, smooth(.2, 1, t)), v), p = h.L.at(a, h.y(Math.max(-1.05, y)), r * .12 * Math.sin(PI * cl(v * .8 + .1)) + .002); return [p[0], h.y(y), p[2]]; }, c, { ...h.N, open: true, ink: .6 });
     for (let j = 0; j < 2; j++) for (let i = -2 + j; i <= 2; i++) { const x = (i - j * .5) * .2, L = (j ? 1.75 : 2.35) - Math.abs(i - j * .5) * .42, zf = T.ring(F.y(.3))[1] + .045 + j * .016; lock(b, [onHead(h, x * 1.9, j ? -.72 : -.8, .08), [x * r * 1.2, h.y(-1.35), z + r * (.95 + j * .08)], [x * r * .9, h.y(-1 - L * .55), zf], [x * r * .35 + .006, h.y(-1 - L), zf + .004]], r * .3, (i + j) % 2 ? c : light(dark(c, .12), .05), { ...h.N, ref: [x * .6, 0, 1], ink: .5, n: 8 }); }
     b.both(s => lock(b, [onHead(h, s * .02, -.42, .1), onHead(h, s * .34, -.46, .16), onHead(h, s * .62, -.72, .24), onHead(h, s * .62, -1.0, .36)], r * .15, c, { ...h.N, ref: [s * .3, 0, 1], ink: .4 })); }
-  // pointed hat with a bent tip and a drooping brim
-  const hy = .5, hat = robe, tilt = -.3; put(b, B => {
-    B.surf(28, 6, (u, v) => { const a = u * TAU, q = lerp(1.0, 1.82, v) * r, w = .055 * r * Math.sin(a * 2 + .6) * v; return [Math.sin(a) * q, -.2 * r * v * v + w * 2 - .03 * r, Math.cos(a) * q * .96]; }, (u, v) => v > .88 ? GOLD : hat, { ...h.N, flip: true }); B.surf(28, 4, (u, v) => { const a = u * TAU, q = lerp(.9, 1.81, v) * r, w = .055 * r * Math.sin(a * 2 + .6) * v; return [Math.sin(a) * q, -.2 * r * v * v + w * 2 - lerp(.07, .031, v) * r, Math.cos(a) * q * .96]; }, deep, h.N);
-    const C = curve([[0, -.06 * r, 0], [0, .55 * r, -.05 * r], [.05 * r, 1.2 * r, -.22 * r], [.12 * r, 1.75 * r, -.62 * r], [.22 * r, 1.95 * r, -1.25 * r]]); sweep(B, C, t => r * (1.17 * (1 - t) ** .85 + .03) * (1 + .05 * Math.sin(t * 24)), t => t < .17 ? (t > .035 && t < .14 ? 0xb0395a : GOLD) : hat, { ...h.N, n: 18, seg: 14, ref: [0, 0, 1] });
-    const st = (x, y, s) => { const P5 = []; for (let i = 0; i < 10; i++) { const a = i / 10 * TAU, q = (i % 2 ? .42 : 1) * s; P5.push([x + Math.sin(a) * q, y + Math.cos(a) * q]); } const zc = .99 - y * .62, c0 = [x * r, y * r, zc * r]; for (let i = 0; i < 10; i++) { const p = P5[i], q = P5[(i + 1) % 10], f = p => [p[0] * r, p[1] * r, (.99 - p[1] * .62 - p[0] * p[0] * .6) * r + .004]; B.tri([c0.map((v, k) => k === 2 ? v + .004 : v), f(q), f(p)], [[0, .4, 1], [0, .4, 1], [0, .4, 1]], GOLD, { ...h.N, glow: .25, ink: 0 }); } }; st(.02, .6, .2); st(-.34, .98, .1); st(.3, .95, .09);
-  }, { at: [0, h.y(hy), F.hz - .02 * r], r: [tilt, 0, .05] }, h.N);
+  pointedHat(b, h, F, robe, deep);
   }, nod(F));
   return K.swing;
 }
 
-const COSTUME = { Val: valkyrie, Bar: barbarian, Wiz: wizard };
-export const dressed = role => role in COSTUME;
-// role: Val, Bar or Wiz; race: 0 human, 1 elf, 2 dwarf, 3 gnome, 4 orc; eq as in monsters.js hero(), weapon and shield already sorted out there
+function archeologist(b, P, F, g, eq) {
+  const shirt = 0xe8dab4, coat = 0x8f5a34, edge = 0x5e3820, pant = 0x8c7650, T = F.T, mail = eq && isMail(eq.armor);
+  legs(b, P, F, { leg: () => pant, shoe: 0x5a3624, more: (s, C, r, o) => { cuff(b, C, r, o, .05, .66, .013, pant); cuff(b, C, r, o, .62, .95, .015, 0x6e4228, 0x4a2c1c, .12); } });
+  shell(b, T, T.y0, T.y1, .002, (u, v) => v > .9 ? g.skin : v < .3 ? pant : shirt, { n: 20 }); shell(b, T, T.y0, F.y(.05), .01, pant, { n: 4 });
+  decal(b, raised(T, .003), [[-.03, F.y(.415)], [.03, F.y(.415)], [0, F.y(.335)]], g.skin); b.both(s => lock(b, [T.at(s * 1.2, F.y(.425), .004), T.front(s * .045, F.y(.4), .014), T.front(s * .03, F.y(.35), .016)], .022, light(shirt, .4), { ref: [0, .3, 1], ink: .5 }));
+  for (let i = 0; i < 3; i++) b.ball(T.front(0, F.y(.3 - i * .06), .004), [.006, .006, .004], 0x6a4a30, { ink: 0, seg: 6 }); if (mail) armour(b, F, eq.armor);
+  // leather jacket, open in front
+  const g0 = mail ? .024 : .018, op = v => .62 - .3 * v; wrap(b, F, F.y(-.035), F.y(.405), g0, (u, v) => v < .07 ? edge : coat, { a0: op, lining: edge, edge }); b.both(s => b.surf(4, 4, (u, v) => { const y = lerp(F.y(.2), F.y(.4), v); return T.at(s * (op(.6 + v * .4) + .02 + .5 * u * Math.sin(PI * (.15 + v * .8))), y, g0 + .008); }, light(coat, .12), { open: true, flip: s < 0, ink: .5 }));
+  belt(b, F, .02, .065, .012, edge); b.ball([0, F.y(.043), T.ring(F.y(.04))[1] + .012], [.024, .02, .008], GOLD, { ink: .5 });
+  // satchel, with a brush and a scroll
+  strap(b, F, g0 + .014, 0x6a4a2c, .016); const sx = -.165, sy = F.y(-.075), bag = { a: CLOTH, piv: [0, F.H, 0], ink: .8, r: [0, .25, .08] }; b.box([sx, sy, .0], [.06, .12, .15], 0xa97c48, bag); b.box([sx - .012, sy + .06, .0], [.06, .07, .156], 0x7a5430, bag); b.ball([sx - .045, sy + .065, .01], [.01, .014, .014], GOLD, { ...bag, seg: 6 }); b.cyl([sx, sy + .1, .045], .016, .016, .07, 0xf4e8c8, { ...bag, ink: .5 }); b.cyl([sx, sy + .1, -.03], .007, .007, .07, 0x6a4028, { ...bag, ink: .4 });
+  const A = arms(b, P, F, t => t < .88 ? coat : g.skin, { more: (C, r, o) => { cuff(b, C, r, o, .06, .86, .014, coat, edge, .07); } }); b.both(s => shoulderCap(b, F, s, .07, coat, (s < 0 ? A.R : A.L).o));
+  const whip = B => { B.cyl([0, -.1, 0], .022, .018, .24, 0x4a2c1c, { ink: .7 }); B.ball([0, -.1, 0], .028, GOLD, { ink: .5, seg: 7 }); sweep(B, curve([[0, .12, 0], [.01, .3, .02], [.03, .46, .1], [.04, .42, .26], [.02, .2, .3], [-.03, .02, .22], [-.06, .1, .1], [-.02, .24, .1], [.06, .2, .22], [.08, -.02, .3], [.05, -.2, .26]]), t => .017 - .012 * t, 0x6a3f24, { n: 44, seg: 6, ink: .7 }); };
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r, {}, P.weapon === 'whip' ? { make: whip } : {}); if (P.shield) shieldOn(b, F, A.L, 1, P.shield); if (eq?.cloak) cloak(b, F, 0x6b4a32, 0x3a281e, { len: .1 });
+  b.group(() => { const h = head(b, P, F, g), c = g.hair, hat = !eq || /fedora/.test(eq.helm || '');
+    if (P.female) { cap(b, h, hairline(.5, -.25, -.75), .1, c); bangs(b, h, c, { part: -.5, to: .22, flat: hat }); hairSides(b, h, c, .9); const p = onHead(h, PI, -.2, .1); sweep(b, curve([p, add(p, [0, .01, -.07]), add(p, [.02, -.1, -.11]), add(p, [.03, -.24, -.08])]), t => h.r * .34 * Math.sin(PI * (.2 + .78 * t)) + .002, c, { ...h.N, a: TAIL, amp: .2, piv: p, n: 12, ink: .7 }); b.ball(add(p, [0, .005, -.03]), .026, 0xc8503a, { ...h.N, ink: .5, seg: 7 }); }
+    else { shortHair(b, h, c, { top: hat || P.helm ? 0 : 1 }); if (g.beard !== undefined) fullBeard(b, h, g.beard, .8); else stubble(b, h, mix(g.skin, 0x5a3a30, .3)); }
+    headgear(b, h, F, eq, P) || hat && brimHat(b, h, F, 0x8a5a34, { brim: 1.66, curl: .3, droop: .05, band: 0x3a2418, bandTo: .26, pinch: .22, dent: .2, y: .54, tilt: -.42, prof: [[1.1, -.05], [1.06, .3], [1.0, .68], [.82, .92], [.45, .95], [0, .9]] });
+  }, nod(F)); return A.K.swing;
+}
+
+function caveman(b, P, F, g, eq) {
+  const sk = g.skin, pelt = 0xc98f48, furD = 0x7a4c28, spot = 0x5a3420, bone = 0xefe3c4, T = F.T, mail = eq && isMail(eq.armor), fur = [0xa56c38, 0x8a5730, 0xc08848];
+  legs(b, P, F, { leg: () => sk, shoe: sk, foot: 1.08, more: (s, C, r, o) => { cuff(b, C, r, o, .66, .82, .014, furD); for (let i = 0; i < 9; i++) { const a = i / 9 * TAU, q = C(.66), R = r(.66) + .012, d = [Math.sin(a), 0, Math.cos(a)]; lock(b, [add(q, d, R), add(add(q, d, R + .016), [0, -.035, 0]), add(add(q, d, R + .008), [0, -.085, 0])], .024, fur[i % 3], { ...o, w: () => 1, ink: .4, ref: d }); } } });
+  shell(b, T, T.y0, T.y1, 0, sk, { n: 20, seg: 22 }); muscles(b, P, F, mix(sk, 0x6a2030, .5)); if (mail) armour(b, F, eq.armor);
+  // spotted pelt over the left shoulder
+  const top = a => F.y(lerp(P.female ? .315 : .2, .41, smooth(-.5, .6, Math.sin(a)))), pg = mail ? .024 : .014; wrap(b, F, F.y(-.02), top, pg, pelt, { a1: () => TAU, seg: 40, n: 12 });
+  for (let i = 0; i < 46; i++) { const a = i * 2.4 + .7, y = F.y(.02 + .37 * (i * .7549 % 1)); if (y > top(a) - .03) continue; paint(b, T, a, y, disc(.013 + (i % 3) * .004, 7, .8), pg + .003, spot); paint(b, T, a, y, disc(.006, 6), pg + .005, pelt); }
+  for (let i = 0; i < 22; i++) { const a = i / 22 * TAU, p = T.at(a, top(a), pg), d = unit([p[0], 0, p[2] + 1e-4]); lock(b, [add(p, [0, .01, 0]), add(add(p, d, .016), [0, -.008, 0]), add(add(p, d, .014), [0, -.05 - (i % 2) * .012, 0])], .022, fur[i % 3], { ref: unit(add(d, [0, .6, 0])), ink: .4, n: 5 }); }
+  drape(b, F, F.y(.03), F.H - .15, .14 * F.w * .92, .19 * F.w * .92, furD, { folds: 6, deep: .05, lining: dark(FUR, .6), amp: 1.4 });
+  for (let i = 0; i < 18; i++) { const a = i / 18 * TAU, R = t => lerp(.136, .2, t) * F.w * .92, p = (t, y) => [Math.sin(a) * R(t), y, Math.cos(a) * R(t) * .84], c = [pelt, light(pelt, .12), dark(pelt, .1)][i % 3]; lock(b, [p(0, F.y(.045)), p(.5, F.H - .05), p(1.05, F.H - .15 - (i * 7 % 4) * .014)], .038, c, { a: CLOTH, piv: [0, F.H, 0], ref: unit([Math.sin(a), 0, Math.cos(a)]), ink: .55, n: 5, amp: 1.4 }); }
+  for (const y of [.03, .055]) shell(b, T, F.y(y), F.y(y + .024), pg + .012, 0xb89a68, { n: 3, ink: .6 }); b.both(s => lock(b, [T.front(s * .01, F.y(.05), pg + .02), T.front(s * .03, F.y(-.0), pg + .04), T.front(s * .035, F.y(-.07), pg + .05)], .012, 0xb89a68, { ink: .5 }));
+  // necklace of teeth
+  for (let i = -4; i <= 4; i++) { const p = add(T.front(i * .021 * F.w, F.y(.335 + .0042 * i * i)), [0, 0, .016]); b.ball(p, .01, 0x8a4a30, { ink: .3, seg: 6 }); lock(b, [p, add(p, [0, -.026, .01]), add(p, [0, -.058 + Math.abs(i) * .005, .006])], .016, bone, { ink: .45, n: 4 }); }
+  const A = arms(b, P, F, sk, { more: (C, r, o) => { cuff(b, C, r, o, .66, .9, .012, v => Math.floor(v * 6) % 2 ? furD : 0x9a6a3c); } }, { left: [[.1, -.18, -.02], [.085, -.31, .1]] }); b.both(s => shoulderCap(b, F, s, [.066, .068, .066], s > 0 ? pelt : sk, (s < 0 ? A.R : A.L).o));
+  for (let i = 0; i < 9; i++) { const a = i / 9 * TAU, c = add(F.S(1), [.004, .012, 0]), d = [Math.sin(a), 0, Math.cos(a)]; if (d[0] < -.5) continue; lock(b, [add(add(c, d, .03), [0, .06, 0]), add(add(c, d, .078), [0, .03, 0]), add(add(c, d, .1), [0, -.05 - (i % 2) * .014, 0])], .036, fur[i % 3], { ...A.L.o, w: () => 0, ref: unit(add(d, [0, .5, 0])), ink: .5, n: 5 }); }
+  const club = B => { B.lathe([0, -.2, 0], [[0, 0], [.03, .01], [.024, .1], [.03, .34], [.058, .56], [.082, .74], [.078, .86], [.045, .93], [0, .94]], 0x8a5a34, { seg: 10 }); for (const [a, y] of [[0, .4], [2.1, .46], [4.2, .5], [1, .58], [3.2, .62], [5.2, .56]]) { const d = [Math.sin(a), 0, Math.cos(a)], p = [d[0] * .055, y, d[2] * .055]; lock(B, [p, add(p, d, .035), add(add(p, d, .065), [0, .012, 0])], .022, bone, { ink: .5, n: 4, thin: 1, blunt: false }); } cuff(B, curve([[0, -.14, 0], [0, 0, 0], [0, .06, 0]]), () => .027, {}, 0, 1, .006, 0x5a3420); };
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r, {}, P.weapon === 'club' ? { make: club } : {}); if (P.shield) shieldOn(b, F, A.L, 1, P.shield); if (eq?.cloak) cloak(b, F, 0x8a6038, 0x4a3020, { len: .12 });
+  b.group(() => { const h = head(b, P, F, g), c = g.hair, r = h.r; cap(b, h, hairline(.45, .1, -.8), .14, c);
+    for (let j = 0; j < (P.helm ? 1 : 2); j++) for (let i = 0; i < 9; i++) { const a = PI + (i - 4) * (j ? .33 : .42) + (j ? .15 : 0), d = [Math.sin(a), 0, Math.cos(a)], p = onHead(h, a, j ? .6 : .05, .04), L = 1.15 + (i * 5 % 4) * .16 + (P.female ? .5 : 0); lock(b, [p, add(add(p, d, r * .3), [0, r * .06, 0]), add(add(p, d, r * (j ? .5 : .34)), [0, -r * L * .5, 0]), add(add(p, d, r * (j ? .62 : .4)), [0, -r * L, 0])], r * .42, (i + j) % 3 ? c : light(c, .18), { ...h.N, ref: unit(add(d, [0, .5, 0])), ink: .55, n: 7 }); }
+    bangs(b, h, c, { part: .3, n: 7, to: .3, drop: .45, wide: 1.35, w: .3 });
+    if (!headgear(b, h, F, eq, P)) { const k = [0, h.y(1.12), F.hz - r * .25]; b.ball(k, [r * .34, r * .3, r * .34], c, { ...h.N, ink: .7 }); for (let i = 0; i < 7; i++) { const a = i / 7 * TAU; lock(b, [add(k, [0, r * .12, 0]), add(k, [Math.sin(a) * r * .28, r * .5, Math.cos(a) * r * .28]), add(k, [Math.sin(a) * r * .6, r * .55, Math.cos(a) * r * .6 - r * .1])], r * .2, i % 2 ? c : light(c, .18), { ...h.N, ref: [Math.sin(a), 1, Math.cos(a)], ink: .5 }); } const e = s => add(k, [s * r * .78, r * .14 * s + r * .1, r * .16]); b.tube([e(-1), e(1)], r * .085, bone, { ...h.N, ink: .7 }); b.both(s => { for (const q of [-1, 1]) b.ball(add(e(s), [s * r * .04, q * r * .09, 0]), r * .13, bone, { ...h.N, ink: .7, seg: 7 }); }); }
+    if (g.beard !== undefined) fullBeard(b, h, g.beard, .85); else b.both(s => decal(b, h.L, [[.34, -.34], [.66, -.28], [.66, -.36], [.34, -.43]].map(([x, v]) => h.q(s * x, v)), 0xd8703a, { ...h.N, lift: .004 }));
+  }, nod(F)); return A.K.swing;
+}
+
+function healer(b, P, F, g, eq) {
+  const robe = 0xf3ecd9, teal = 0x2fa08a, deep = 0x1f6a62, T = F.T, zf = gown(b, P, F, g, robe, { deep: 0x8fb8a8, trim: teal, shoe: 0x7a5238 }), y0 = F.y(.11);
+  panel(b, F, 0, .1, y0, .03, zf(y0) + .004, zf(.03) + .004, (u, v) => v > .93 ? GOLD : teal, { flare: 1.5 });
+  // tabard front, collar and sash
+  b.surf(6, 8, (u, v) => T.front(lerp(-.05, .05, u), lerp(F.y(.1), F.y(.4), v), .012), teal, { open: true, ink: .6, n: 1 }); belt(b, F, .075, .125, .017, 0xe0b25a, 0xa9793f);
+  mantle(b, F, teal, light(robe, .3), .25, .022); shell(b, T, F.y(.425), F.y(.455), .012, light(robe, .3), { n: 5, ink: .6 });
+  // listening tube round the neck, its disc on the chest
+  const tube = curve([T.at(2.6, F.y(.43), .03), T.at(1.5, F.y(.42), .034), add(T.front(.075, F.y(.34)), [0, 0, .05]), add(T.front(.02, F.y(.25)), [0, 0, .03]), add(T.front(-.035, F.y(.19)), [0, 0, .03])]), tub2 = curve([T.at(-2.6, F.y(.43), .03), T.at(-1.5, F.y(.42), .034), add(T.front(-.07, F.y(.34)), [0, 0, .05]), add(T.front(.0, F.y(.27)), [0, 0, .034])]); for (const C of [tube, tub2]) sweep(b, C, () => .0085, 0x3a3444, { n: 18, seg: 6, ink: .5 }); { const p = add(T.front(-.037, F.y(.175)), [0, 0, .03]); b.ball(p, [.026, .026, .011], STEEL, { ink: .6, seg: 10 }); b.ball(add(p, [0, 0, .008]), [.015, .015, .006], 0xf4f8ff, { ink: 0 }); }
+  // medicine bag
+  const bag = { a: CLOTH, piv: [0, F.H, 0], ink: .8, r: [0, -.35, 0] }, bx = .175, by = F.y(-.11); strap2(b, F, .02, 0x8a5a38); b.box([bx, by, .03], [.07, .12, .14], 0x9a6238, bag); b.box([bx + .01, by + .065, .033], [.07, .065, .146], 0x7a4a2c, bag); b.box([bx + .04, by + .02, .045], [.01, .06, .02], light(robe, .3), { ...bag, ink: 0 }); b.box([bx + .04, by + .04, .045], [.01, .02, .06], light(robe, .3), { ...bag, ink: 0 }); b.cyl([bx - .01, by + .11, .05], .016, .016, .05, 0x7fe0c0, { ...bag, glow: .3, ink: .5 }); b.cyl([bx - .01, by + .11, .0], .014, .014, .045, 0xf08a90, { ...bag, glow: .3, ink: .5 });
+  const A = arms(b, P, F, t => t < .8 ? robe : g.skin, {}, { left: [[.075, -.17, .02], [.09, -.15, .18]] }); for (const X of [A.R, A.L]) bell(b, F, X, X === A.R ? -1 : 1, robe, 0xa9c8ba, teal, .9, teal);
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r, { metal: 0xe8f2fa, gold: teal }); if (P.shield) shieldOn(b, F, A.L, 1, P.shield); if (eq?.cloak) cloak(b, F, teal, deep, { trim: robe, len: .08 });
+  b.group(() => { const h = head(b, P, F, g), c = g.hair; if (P.female) { cap(b, h, hairline(.5, -.25, -.8), .1, c); hairSides(b, h, c, 1.1, .24); const k = onHead(h, PI, .1, .28); b.ball(k, h.r * .42, c, { ...h.N, ink: .8 }); sweep(b, t => add(k, [Math.cos(t * TAU) * h.r * .36, Math.sin(t * TAU) * h.r * .36, h.r * -.04]), () => h.r * .14, light(c, .15), { ...h.N, n: 16, seg: 6, ink: .4 }); } else shortHair(b, h, c, { top: 0 }); bangs(b, h, c, { part: .5, to: .3, n: 5, w: .26, flat: true });
+    if (!headgear(b, h, F, eq, P)) { const r = h.r, e = hairline(.62, .5, .2); b.surf(24, 8, (u, v) => { const a = u * TAU, y = lerp(e(a), 1.03, Math.sin(v * PI / 2)), p = h.L.at(a, h.y(y), r * (.2 + .1 * Math.sin(PI * v)) * Math.sqrt(1 - v ** 5)); return [p[0], p[1] + r * .26 * v, p[2] - r * .06 * v]; }, light(robe, .35), h.N); b.surf(24, 3, (u, v) => { const a = u * TAU, p = h.L.at(a, h.y(e(a) + .2 * v), r * (.24 + .03 * Math.sin(PI * v))); return p; }, teal, { ...h.N, ink: .5 }); const f = { front: (x, y, l = 0) => h.L.front(x, y, r * .28 + l) }; lock(b, [f.front(0, h.y(.6), .002), f.front(-.02, h.y(.76), .008), f.front(0, h.y(.96), .004)], r * .14, GOLD, { ...h.N, ink: .4 }); b.both(s => lock(b, [f.front(0, h.y(.62), .002), f.front(s * .025, h.y(.72), .008), f.front(s * .045, h.y(.84), .004)], r * .1, GOLD, { ...h.N, ink: .4 })); }
+  }, nod(F)); return A.K.swing;
+}
+
+function knight(b, P, F, g, eq) {
+  const st = 0xd3dcec, mail = 0x8a94aa, red = 0xb52a3a, deep = 0x6e1828, white = 0xf3ecdc, T = F.T, e = /bronze|crystal|mithril|gold/.test(eq?.armor || '') ? metal(eq.armor) : st;
+  legs(b, P, F, { leg: () => 0x6c768c, shoe: dark(st, .18), foot: 1.06, more: (s, C, r, o) => { cuff(b, C, r, o, .06, .42, .014, e, GOLD, .08); cuff(b, C, r, o, .58, .95, .015, e, GOLD, .1); b.ball(add(C(.5), [0, .004, .028]), [.047, .05, .038], e, { ...o, w: .5, seg: 9, ink: .6 }); b.ball(add(C(.5), [s * .035, .004, .02]), [.02, .028, .026], GOLD, { ...o, w: .5, seg: 7, ink: .4 }); } });
+  shell(b, T, T.y0, T.y1, .006, (u, v) => v > .93 ? g.skin : (Math.floor(u * 40) + Math.floor(v * 26)) % 2 ? mail : dark(mail, .2), { n: 26, seg: 40 }); shell(b, T, F.y(.38), F.y(.47), .016, (u, v) => v > .8 ? GOLD : e, { n: 6, ink: .7 });
+  drape(b, F, F.y(.05), F.H - .17, .138 * F.w, .19 * F.w, (u, v) => v < .1 ? GOLD : (Math.floor(u * 52) + Math.floor(v * 10)) % 2 ? mail : dark(mail, .2), { folds: 8, deep: .04, seg: 52, n: 10, lining: INK, amp: 1.4 });
+  // surcoat, halved, with a gold cross
+  const sc = F.y(.1), tone = u => u < .5 ? red : white; for (const k of [1, -1]) { b.surf(12, 9, (u, v) => { const x = lerp(-.115, .115, u) * F.w * lerp(1, .8, smooth(.6, 1, v)), y = lerp(sc - .02, F.y(.4), v), p = T.front(x, y, .02); return k > 0 ? p : [-p[0], p[1], -p[2] - .012]; }, (u, v) => u < .06 || u > .94 ? GOLD : tone(k > 0 ? u : 1 - u), { open: true, ink: .8 });
+    panel(b, F, 0, .2 * F.w, sc, F.H - .24, T.ring(sc)[1] + .02, .215, (u, v) => v > .9 || u < .08 || u > .92 ? GOLD : tone(u), { back: k < 0, flare: 1.15, amp: 1.4 }); }
+  const X = raised(T, .025), cy = F.y(.27), cr = (w, h) => decal(b, X, [[-w, cy - h], [w, cy - h], [w, cy + h], [-w, cy + h]], GOLD); cr(.013, .062); cr(.05, .012); for (const [x, y] of [[0, .062], [0, -.062], [.05, 0], [-.05, 0]]) decal(b, X, disc(.02, 8).map(p => [p[0] + x, p[1] + y + cy]), GOLD, { lift: .004 });
+  belt(b, F, .065, .11, .034, LEATHER, GOLD); b.ball([0, F.y(.088), T.ring(F.y(.088))[1] + .034], [.026, .024, .01], GOLD, { ink: .5 });
+  const A = arms(b, P, F, mail, { glove: dark(st, .25), more: (C, r, o) => { cuff(b, C, r, o, .14, .42, .012, e, GOLD, .1); cuff(b, C, r, o, .6, .98, .015, e, GOLD, .1); b.ball(C(.5), [.046, .046, .046], e, { ...o, w: .5, seg: 9, ink: .6 }); } }); b.both(s => { const o = (s < 0 ? A.R : A.L).o; shoulderCap(b, F, s, .06, mail, o); pauldron(b, add(F.S(s), [s * .014, .008, 0]), s, o, e, GOLD, 1.16); });
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r, { metal: 0xe4ecf8 }); if (P.shield) heater(b, A.L, P.shield.plain ? { c: P.shield.c, c2: P.shield.c, rim: P.shield.rim } : { c: red, c2: white }); if (eq?.cloak) cloak(b, F, red, deep, { trim: GOLD, len: .07 });
+  b.group(() => { const h = head(b, P, F, g), c = g.hair, r = h.r, on = !eq || P.helm;
+    if (P.female) { cap(b, h, hairline(.5, -.3, -.8), .1, c); hairBack(b, h, c, on ? 1.5 : 1.9, { n: 7, v: -.2 }); hairSides(b, h, c, on ? .9 : 1.2); if (!on) bangs(b, h, c, { part: -.4, to: .3 }); } else { shortHair(b, h, c, { top: on ? 0 : 1.2 }); if (!on) bangs(b, h, c, { part: .5, to: .36, n: 5, w: .22 }); stubble(b, h, mix(g.skin, c, .22)); }
+    if (on) { helmet(b, h, hairline(.56, -.62, -.95), e, GOLD, .2); // visor pushed up
+      b.surf(16, 6, (u, v) => { const a = lerp(-1.35, 1.35, u), y = lerp(.62, 1.12, v), q = h.L.at(a, h.y(Math.min(y, .9)), r * (.34 + .16 * Math.sin(PI * v) * Math.cos(a))); return [q[0], h.y(y + .1 * Math.cos(a)), q[2] + r * .1 * (1 - v)]; }, (u, v) => v < .16 || v > .84 ? GOLD : Math.abs(v - .5) < .1 && Math.floor(u * 16) % 2 ? INK : e, { ...h.N, open: true, ink: .8 }); b.both(s => b.ball(onHead(h, s * 1.42, .55, .36), [.014, .026, .026], GOLD, { ...h.N, ink: .5, seg: 8 }));
+      const k = [0, h.y(1.3), F.hz - r * .2]; b.cyl(add(k, [0, -r * .08, 0]), .016, .02, r * .2, GOLD, { ...h.N, ink: .6 }); for (let i = 0; i < 9; i++) { const x = (i % 3 - 1), j = i / 3 | 0, L = 1 - j * .12; lock(b, [k, add(k, [x * r * .16, r * (.62 - j * .16), -r * .12]), add(k, [x * r * .28, r * (.6 - j * .3), -r * (.75 + .1 * j) * L]), add(k, [x * r * .3, -r * (.1 + .36 * j), -r * (1.25 + .1 * j) * L]), add(k, [x * r * .22, -r * (.75 + .3 * j), -r * (1.3 - .05 * j)])], r * .25, i % 2 ? red : light(red, .2), { ...h.N, a: TAIL, amp: .22, piv: k, ref: [x * .4, .7, -.6], ink: .5, n: 9 }); } }
+  }, nod(F)); return A.K.swing;
+}
+// shield with a straight top and a pointed foot
+function heater(b, A, { c, c2, rim = GOLD }) { const N = { ...A.o, w: 1 }, W = .165, edge = y => y > -.02 ? W : W * Math.sqrt(Math.max(0, 1 - ((y + .02) / -.25) ** 2)), f = (g, k = 1) => (u, v) => { const y = lerp(-.268, .16, v), x = (u * 2 - 1) * edge(y) * k; return [x, y * k, .045 * (1 - (x / W) ** 2) + g]; }; put(b, B => { B.surf(12, 14, f(-.002, 1.1), rim, { ...N, open: true }); B.surf(12, 14, f(.012), (u, v) => (u < .5) === (v < .55) ? c : c2, { ...N, open: true, ink: 0 }); B.surf(12, 14, f(-.02, 1.1), 0x5a3826, { ...N, open: true, flip: true }); B.ball([0, -.02, .06], [.034, .034, .016], rim, { ...N, ink: .5 }); for (const s of [[.014, .1], [.1, .014]]) B.ball([0, -.02, .056], [...s, .008], rim, { ...N, ink: 0 }); }, { at: add(A.grip, [.015, .02, .05]), r: [-.08, .5, 0] }, A.o); }
+
+function monk(b, P, F, g, eq) {
+  const sk = g.skin, saf = 0xf0902e, mar = 0x8c2a2c, wrapC = 0xf0e4cc, T = F.T;
+  legs(b, P, F, { leg: t => t < .7 ? mar : wrapC, shoe: 0x4a342c, more: (s, C, r, o) => { const q = { ...o, w: t => smooth(.42, .58, t) }; sweep(b, C, t => r(t) + .012 + .03 * Math.sin(PI * smooth(.04, .7, t)) ** .8, mar, { ...q, t0: .03, t1: .7, n: 12 }); cuff(b, C, r, o, .68, .95, .01, v => Math.floor(v * 7) % 2 ? wrapC : dark(wrapC, .14)); } });
+  shell(b, T, T.y0, T.y1, 0, sk, { n: 20, seg: 22 }); muscles(b, P, F, mix(sk, 0x6a2030, .42));
+  const top = a => F.y(lerp(P.female ? .32 : .17, .415, smooth(-.45, .5, Math.sin(a)))); wrap(b, F, F.y(-.02), top, .013, (u, v) => v > .9 ? mar : saf, { a1: () => TAU, seg: 40, n: 12 }); b.both(k => stroke(b, raised(T, .016), [[.1 * F.w, F.y(.34)], [.03 + k * .016, F.y(.25)], [-.05 + k * .02, F.y(.13)]], .005, dark(saf, .25)));
+  drape(b, F, F.y(.05), F.H - .21, .136, .2, (u, v) => v < .1 ? mar : saf, { folds: 9, deep: .08, lining: dark(saf, .45), amp: 1.4, n: 10 }); panel(b, F, 0, .1, F.y(.06), F.H - .25, .125, .2, (u, v) => v > .88 ? GOLD : mar, { amp: 1.4, point: .02 });
+  belt(b, F, .04, .1, .022, mar, dark(mar, .3)); b.ball([.05, F.y(.07), T.ring(F.y(.07))[1] + .018], [.03, .028, .018], mar, { ink: .6 }); panel(b, F, .07, .035, F.y(.06), F.H - .14, .125, .18, (u, v) => v > .85 ? GOLD : mar, { amp: 1.4 }); panel(b, F, .04, .035, F.y(.06), F.H - .1, .13, .175, dark(mar, .15), { amp: 1.4 });
+  for (let i = 0; i < 24; i++) { const a = i / 24 * TAU, f = Math.max(0, Math.cos(a)), p = f > .02 ? add(T.front(Math.sin(a) * .07, F.y(.42 - .135 * f ** 1.3)), [0, 0, .022]) : [Math.sin(a) * .068, F.y(.428), -.012 + Math.cos(a) * .05]; b.ball(p, i ? .0125 : .02, i ? 0x6a3a24 : GOLD, { ink: .4, seg: 7 }); }
+  const guard = { E: [-.085, -.165, .05], W: [-.01, -.1, .18], r: [0, 0, 0], swing: [.45, -.75, .9, -.55] }, A = arms(b, P, F, sk, { glove: wrapC, more: (C, r, o) => { cuff(b, C, r, o, .64, .98, .007, v => Math.floor(v * 8) % 2 ? wrapC : dark(wrapC, .14)); cuff(b, C, r, o, .2, .26, .005, GOLD); } }, { carry: P.weapon ? null : guard, left: P.weapon ? null : [[.08, -.175, .05], [.05, -.14, .2]] }); shoulderCap(b, F, -1, .062, sk, A.R.o); shoulderCap(b, F, 1, .068, saf, A.L.o);
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r); if (P.shield) shieldOn(b, F, A.L, 1, P.shield); if (eq?.cloak && !/robe/.test(eq.cloak)) cloak(b, F, mar, dark(mar, .4), { trim: GOLD, len: .1 });
+  b.group(() => { const h = head(b, P, F, { ...g, brow: 0x2a1a18 }), r = h.r, c = g.hair; if (P.female) { cap(b, h, hairline(.5, -.2, -.6), .08, c); bangs(b, h, c, { part: -.3, to: .34, n: 5, w: .22 }); hairSides(b, h, c, .8, .17); if (!P.helm) { const k = [0, h.y(1.12), F.hz - r * .3]; b.ball(k, r * .34, c, { ...h.N, ink: .8 }); b.cyl(add(k, [0, -r * .3, 0]), r * .3, r * .3, r * .1, mar, { ...h.N, ink: .5 }); const q = add(k, [0, 0, -r * .2]); sweep(b, curve([q, add(q, [0, .02, -.07]), add(q, [.02, -.12, -.12]), add(q, [.03, -.28, -.1]), add(q, [.02, -.38, -.06])]), t => r * .26 * Math.sin(PI * (.25 + .74 * t)) + .001, c, { ...h.N, a: TAIL, amp: .3, piv: q, n: 14, ink: .7 }); } }
+    else shell(b, h.L, h.y(.1), h.L.y1, a => .0012 * (1 - Math.max(0, Math.cos(a))), mix(sk, 0x4a3a40, .0), { ...h.N, ink: 0, n: 2, seg: 4 });
+    if (!headgear(b, h, F, eq, P)) { if (!P.female) for (let j = 0; j < 2; j++) for (let i = -1; i <= 1; i++) decal(b, { front: (x, y, l) => h.L.front(x, y, .003) }, disc(r * .055, 7).map(p => [p[0] + i * r * .2, p[1] + h.y(.66 + j * .2)]), mar, h.N); else decal(b, h.L, disc(r * .07, 8).map(p => [p[0], p[1] + h.y(.42)]), mar, { ...h.N, lift: .006 }); }
+  }, nod(F)); return A.K.swing;
+}
+
+function priest(b, P, F, g, eq) {
+  const robe = 0xf6efdd, red = 0xa82a40, deep = 0xb9a888, T = F.T, zf = gown(b, P, F, g, robe, { deep, trim: GOLD, trim2: red, shoe: 0x8a6a3a, r1: .222 }), y0 = F.y(.1);
+  // stole: over the shoulders and down to the knees
+  b.both(s => { const C = curve([T.at(s * 2.6, F.y(.43), .02), T.at(s * 1.4, F.y(.425), .024), add(T.front(s * .07, F.y(.36)), [0, 0, .022]), add(T.front(s * .055, F.y(.24)), [0, 0, .016]), add(T.front(s * .052, F.y(.1)), [0, 0, .016])]); sweep(b, C, () => [.027, .007], red, { n: 16, seg: 6, ink: .6 }); panel(b, F, s * .056, .052, y0, .13, zf(y0) + .004, zf(.13) + .006, (u, v) => v > .9 || (v > .68 && v < .74) ? GOLD : red, { flare: 1.15 }); const q = .2, p = [s * .058, q, zf(q) + .012], o = { a: CLOTH, piv: [0, F.H, 0], ink: 0 }; b.box(add(p, [0, -.022, 0]), [.01, .044, .006], GOLD, o); b.box(add(p, [0, -.004, 0]), [.032, .01, .006], GOLD, o); });
+  belt(b, F, .075, .12, .02, GOLD, 0xb8862c); b.ball([0, F.y(.098), T.ring(F.y(.1))[1] + .022], [.022, .022, .01], 0x7ad0ff, { glow: .5, ink: .5 });
+  const cope = eq?.cloak && !/robe/.test(eq.cloak) || !eq; mantle(b, F, cope ? 0xe6c35c : robe, cope ? red : GOLD, .29); shell(b, T, F.y(.4), F.y(.46), .014, GOLD, { n: 5, ink: .6 }); if (cope) cloak(b, F, 0xe6c35c, red, { trim: robe, len: .07 });
+  // sun on a chain
+  for (let i = -5; i <= 5; i++) b.ball(add(T.front(i * .011, F.y(.285 + .0026 * i * i)), [0, 0, .05 + .0 * i]), .006, GOLD, { ink: .25, seg: 5 }); const sp0 = add(T.front(0, F.y(.245)), [0, 0, .045]); for (let i = 0; i < 8; i++) { const a = i / 8 * TAU, d = [Math.sin(a), Math.cos(a), 0]; lock(b, [add(sp0, d, .016), add(sp0, d, .03), add(sp0, d, .046)], .011, GOLD, { ink: .4, n: 3 }); } b.ball(sp0, [.022, .022, .012], 0xffe9a0, { glow: .6, ink: .5 });
+  const A = arms(b, P, F, t => t < .8 ? robe : g.skin, {}, { left: [[.075, -.17, .02], [.06, -.13, .19]] }); for (const X of [A.R, A.L]) bell(b, F, X, X === A.R ? -1 : 1, robe, red, GOLD, 1.05, cope ? 0xe6c35c : robe);
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r, { metal: 0xf0d27a, wood: 0xe8dcc0, gold: GOLD }); if (P.shield) shieldOn(b, F, A.L, 1, { c: robe, c2: red, ...P.shield });
+  b.group(() => { const h = head(b, P, F, g), r = h.r, c = g.hair; if (P.female) { cap(b, h, hairline(.5, -.3, -.9), .08, c); hairBack(b, h, c, 2.5); hairSides(b, h, c, 1.35); bangs(b, h, c, { part: 0, to: .2, n: 6, flat: true }); } else { shortHair(b, h, c, { top: 0 }); bangs(b, h, c, { part: -.4, to: .3, n: 5, w: .24, flat: true }); hairBack(b, h, c, 1.3, { n: 7 }); }
+    if (!headgear(b, h, F, eq, P)) { // mitre
+      const e = hairline(.52, .42, .3), zc = F.hz - .03 * r; helmet(b, h, e, robe, GOLD, .14); for (const k of [1, -1]) for (const inn of [0, 1]) b.surf(14, 8, (u, v) => { const x = u * 2 - 1, w = 1.06 * (1 - .12 * v) * Math.sqrt(1 - cl((v - .35) / .66) ** 2.2), X = x * w, y = lerp(.52, 1.92, v); return [X * r, h.y(y), zc + k * r * ((1.16 - .02 * v) * Math.sqrt(1 - Math.min(.93, (X * .88) ** 2)) * (1 - .78 * v) + .03 - inn * .05)]; }, (u, v) => inn ? red : Math.abs(u * 2 - 1) > .82 || v > .9 ? GOLD : Math.abs(u - .5) < .07 ? GOLD : robe, { ...h.N, open: true, flip: (k < 0) !== !!inn, ink: inn ? 0 : .9 });
+      for (let i = 0; i < 8; i++) { const a = i / 8 * TAU; b.ball([Math.sin(a) * r * .17, h.y(.98) + Math.cos(a) * r * .17, zc + r * .93], r * .05, GOLD, { ...h.N, ink: 0, seg: 5 }); } b.ball([0, h.y(.98), zc + r * .94], [r * .12, r * .12, r * .07], 0x7ad0ff, { ...h.N, glow: .6, ink: .4 }); b.both(s => b.surf(3, 6, (u, v) => [s * r * .34 + (u - .5) * r * .32, h.y(lerp(.5, -1.9, v)), zc - r * lerp(1.16, 1.65, v ** .7)], (u, v) => v > .88 ? GOLD : red, { ...h.N, a: TAIL, amp: .2, piv: [0, h.y(.5), zc - r], open: true, ink: .6 })); }
+  }, nod(F)); return A.K.swing;
+}
+
+function rogue(b, P, F, g, eq) {
+  const lea = 0x5c4862, leaD = 0x36293f, hoodC = 0x6a478c, hoodD = 0x2c1e3e, cloth = 0x4a3c5e, tan = 0x8a5f42, T = F.T, mail = eq && isMail(eq.armor);
+  legs(b, P, F, { leg: () => cloth, shoe: leaD, more: (s, C, r, o) => { cuff(b, C, r, o, .5, .96, .013, lea, tan, .07); for (const t of [.66, .82]) cuff(b, C, t2 => r(t2) + .012, o, t, t + .035, .004, tan); if (s > 0) { cuff(b, C, r, o, .2, .26, .008, tan); const p = add(C(.24), [.055, .02, 0]); b.box(add(p, [0, -.11, 0]), [.022, .11, .035], leaD, { ...o, w: 0, ink: .7 }); b.cyl(p, .01, .01, .05, tan, { ...o, w: 0, ink: .6 }); b.ball(add(p, [0, .055, 0]), .014, STEEL, { ...o, w: 0, ink: .5, seg: 6 }); } } });
+  shell(b, T, T.y0, T.y1, .002, (u, v) => v > .9 ? g.skin : cloth, { n: 18 }); if (mail) armour(b, F, eq.armor, leaD); else { shell(b, T, F.y(.0), F.y(.37), .014, (u, v) => v < .06 || v > .95 ? tan : lea, { n: 14, seg: 24 }); b.both(s => stroke(b, raised(T, .018), [[s * .065, F.y(.35)], [s * .06, F.y(.2)], [s * .045, F.y(.06)]], .004, leaD)); for (let i = 0; i < 5; i++) { const y = F.y(.13 + i * .042); for (const s of [1, -1]) stroke(b, raised(T, .018), [[-s * .018, y - .01], [0, y], [s * .018, y + .01]], .0036, tan); } }
+  for (const a of [-1.15, -.45, .45, 1.15, 1.9, 2.75, -2.75, -1.9]) b.surf(3, 4, (u, v) => { const q = a + (u - .5) * .6 * (1 - .2 * v), R = lerp(.136, .185, v); return [Math.sin(q) * R, lerp(F.y(.045), F.H - .13, v) - (v > .9 ? .02 * (1 - Math.abs(u - .5) * 2) : 0), Math.cos(q) * R * .84]; }, (u, v) => v > .8 ? tan : lea, { a: CLOTH, piv: [0, F.H, 0], open: true, flip: true, ink: .6, amp: 1.4 }); drape(b, F, F.y(.04), F.H - .1, .13, .168, cloth, { folds: 8, lining: INK, amp: 1.4 });
+  belt(b, F, .035, .085, .02, leaD, tan); b.ball([0, F.y(.06), T.ring(F.y(.06))[1] + .02], [.024, .024, .01], STEEL, { ink: .5 }); b.ball([-.115, F.y(.02), .07], [.038, .045, .03], tan, { ink: .7 }); b.ball([.11, F.y(.025), .08], [.03, .036, .026], 0x6a4a36, { ink: .7 });
+  // bandolier with throwing knives
+  const bg = mail ? .02 : .022; strap(b, F, bg, tan); for (let i = 0; i < 4; i++) { const t = .34 + i * .17, p = add(T.front(lerp(.1, -.085, t) * F.w, F.y(lerp(.35, .13, t)), bg + .012), [0, 0, 0]); b.cyl(add(p, [.002, .01, 0]), .008, .008, .04, leaD, { r: [0, 0, -.1], ink: .5 }); b.plate(p, [[-.011, .01], [-.008, -.045], [0, -.062], [.008, -.045], [.011, .01]], .008, STEEL, { r: [0, 0, -.1], ink: .5 }); }
+  const A = arms(b, P, F, t => t < .6 ? cloth : g.skin, { glove: leaD, more: (C, r, o) => { cuff(b, C, r, o, .58, .96, .012, lea, tan, .1); cuff(b, C, r, o, .24, .29, .006, tan); } }); b.both(s => shoulderCap(b, F, s, .06, cloth, (s < 0 ? A.R : A.L).o));
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r, { metal: 0xcfd6ea, gold: 0x8a6a9a, wood: 0x3a2a34 }); if (P.shield) shieldOn(b, F, A.L, 1, P.shield); if (eq?.cloak) cloak(b, F, hoodC, hoodD, { len: .1 });
+  mantle(b, F, hoodC, dark(hoodC, .3), .26); b.ball(add(T.front(.03, F.y(.37)), [0, 0, .045]), [.018, .018, .01], STEEL, { ink: .5 });
+  b.group(() => { const h = head(b, P, F, { ...g, noEars: !P.helm }), c = g.hair; cap(b, h, hairline(.5, -.2, -.6), .05, c); bangs(b, h, c, { part: -.55, to: .18, n: 6, drop: .35, w: .27, flat: true }); hairSides(b, h, c, P.female ? 1.5 : .6, .2); if (!headgear(b, h, F, eq, P)) hood(b, h, F, hoodC, hoodD, light(hoodC, .12), { tip: .5 }); else if (P.female) hairBack(b, h, c, 1.5);
+    // scarf
+    b.surf(22, 5, (u, v) => { const a = u * TAU, t = Math.sin(PI * v); return [Math.sin(a) * (.062 + .022 * t), lerp(F.y(.405), F.y(.475), v) + .006 * Math.sin(a * 3), Math.cos(a) * (.06 + .024 * t) + .012]; }, 0xb03a52, { ink: .6 });
+  }, nod(F)); return A.K.swing;
+}
+
+function ranger(b, P, F, g, eq) {
+  const green = 0x4f8a48, greenD = 0x2c5a36, lea = 0x80542f, leaD = 0x54361f, clo = 0x35704a, clD = 0x1c4030, T = F.T, mail = eq && isMail(eq.armor), cl0 = !eq || !!eq.cloak;
+  legs(b, P, F, { leg: () => 0x6a5238, shoe: leaD, more: (s, C, r, o) => { cuff(b, C, r, o, .54, .96, .014, lea, leaD, .09); for (let i = 0; i < 3; i++) cuff(b, C, t => r(t) + .013, o, .62 + i * .11, .645 + i * .11, .003, 0xc0955a); } });
+  shell(b, T, T.y0, T.y1, .003, (u, v) => v > .9 ? g.skin : green, { n: 18 }); if (mail) armour(b, F, eq.armor, leaD); decal(b, raised(T, mail ? .016 : .005), [[-.028, F.y(.415)], [.028, F.y(.415)], [0, F.y(.33)]], g.skin);
+  drape(b, F, F.y(.05), F.H - .16, .134, .196, (u, v) => v < .12 ? 0xc0a050 : green, { folds: 9, deep: .08, lining: greenD, amp: 1.4 });
+  // leather jerkin, laced
+  if (!mail) { const op = v => .2 + .12 * v; wrap(b, F, F.y(.02), F.y(.35), .016, (u, v) => v < .07 || v > .93 ? leaD : lea, { a0: op, edge: leaD }); for (let i = 0; i < 4; i++) { const y = F.y(.13 + i * .05); for (const s of [1, -1]) stroke(b, raised(T, .016), [[-s * .03, y - .012], [0, y], [s * .03, y + .012]], .004, 0xe8d8b0); } }
+  for (const a of [-1.3, -.55, .55, 1.3, 2.2, -2.2]) b.surf(3, 4, (u, v) => { const q = a + (u - .5) * .56, R = lerp(.14, .19, v) + .004; return [Math.sin(q) * R, lerp(F.y(.045), F.H - .1, v) - (v > .9 ? .026 * (1 - Math.abs(u - .5) * 2) : 0), Math.cos(q) * R * .84]; }, (u, v) => v > .8 ? leaD : lea, { a: CLOTH, piv: [0, F.H, 0], open: true, flip: true, ink: .6, amp: 1.4 });
+  belt(b, F, .035, .085, .02, leaD, 0xa87840); b.ball([0, F.y(.06), T.ring(F.y(.06))[1] + .02], [.024, .022, .01], GOLD, { ink: .5 }); b.ball([-.115, F.y(.02), .07], [.036, .044, .03], lea, { ink: .7 }); strap(b, F, mail ? .02 : .024, 0xa87840, .016);
+  // quiver on the back
+  { const q = { r: [.08, 0, -.42], ink: .8 }, at = [-.07, F.y(.06), cl0 ? -.235 : -.15]; b.group(B => { B.cyl([0, 0, 0], .038, .05, .3, lea); B.cyl([0, .27, 0], .054, .054, .035, 0xa87840, { ink: .6 }); B.cyl([0, .03, 0], .044, .045, .03, 0xa87840, { ink: .6 }); for (let i = 0; i < 6; i++) { const a = i * 1.05, x = Math.sin(a) * .026, z = Math.cos(a) * .026, y = .4 + (i % 3) * .016; B.cyl([x, .28, z], .005, .005, y - .28, 0xd8b880, { ink: .4, seg: 5 }); for (const t of [0, PI / 2]) B.plate([x, y - .045, z], [[-.014, 0], [.014, 0], [.014, .05], [0, .062], [-.014, .05]], .004, i % 2 ? 0xe86a4a : 0xf4ecd8, { r: [0, t + a, 0], ink: .4 }); } }, { at, r: q.r }); }
+  const A = arms(b, P, F, t => t < .62 ? green : g.skin, { glove: lea, more: (C, r, o) => { cuff(b, C, r, o, .58, .95, .012, lea, leaD, .1); for (const t of [.68, .8]) cuff(b, C, q => r(q) + .012, o, t, t + .03, .003, 0xe8d8b0); cuff(b, C, r, o, .08, .5, .008, green, 0xc0a050, .08); } }); b.both(s => shoulderCap(b, F, s, .062, green, (s < 0 ? A.R : A.L).o));
+  const bow = B => { const C = curve([[0, -.56, -.1], [0, -.5, -.02], [0, -.3, .1], [0, -.1, .09], [0, 0, .07], [0, .1, .09], [0, .3, .1], [0, .5, -.02], [0, .56, -.1]]); sweep(B, C, t => .01 + .014 * Math.sin(PI * t), t => Math.abs(t - .5) < .07 ? 0xc0955a : Math.abs(t - .5) > .44 ? GOLD : 0x8a5630, { n: 30, seg: 7, ref: [1, 0, 0], ink: .8 }); B.cyl([0, -.55, -.085], .004, .004, 1.1, 0xfff3d8, { ink: .25, seg: 5 }); };
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r, { metal: 0xdfe8f2, gold: 0xc0a050 }, P.weapon === 'bow' ? { make: bow } : {}); if (P.shield) shieldOn(b, F, A.L, 1, P.shield);
+  if (cl0) { cloak(b, F, clo, clD, { len: .1 }); mantle(b, F, clo, 0xc0a050, .29); const p = add(T.front(0, F.y(.385)), [0, 0, .04]); lock(b, [add(p, [-.006, -.026, 0]), add(p, [.004, 0, .008]), add(p, [.008, .03, 0])], .02, 0x9ad05a, { ink: .5 }); }
+  b.group(() => { const h = head(b, P, F, { ...g, noEars: cl0 && !P.helm }), c = g.hair; cap(b, h, hairline(.5, -.2, -.7), .07, c); bangs(b, h, c, { part: .45, to: .24, n: 6, w: .26, flat: cl0 }); hairSides(b, h, c, P.female ? 1.6 : .85, .21); const hat = headgear(b, h, F, eq, P); if (!hat && cl0) hood(b, h, F, clo, clD, 0xc0a050, { tip: .6 }); else { hairBack(b, h, c, P.female ? 2.1 : 1.1); if (!hat) shortHair(b, h, c); }
+  }, nod(F)); return A.K.swing;
+}
+
+function samurai(b, P, F, g, eq) {
+  const lac = 0x38304e, lace = 0xc22f38, kim = 0xe9e0cf, hak = 0x35406e, T = F.T, plates = (n, k = .3) => v => v * n % 1 < k ? lace : lac;
+  legs(b, P, F, { leg: t => t < .7 ? hak : lac, shoe: 0x2c2430, more: (s, C, r, o) => { sweep(b, C, t => r(t) + .012 + .036 * smooth(.04, .58, t) * (1 - .55 * smooth(.6, .68, t)), hak, { ...o, t0: .03, t1: .68, n: 12 }); cuff(b, C, r, o, .64, .96, .015, v => Math.abs(v - .5) < .1 ? lace : lac, GOLD, .1); } });
+  shell(b, T, T.y0, T.y1, .003, (u, v) => v > .92 ? g.skin : kim, { n: 16 }); b.both(s => sweep(b, curve([T.at(s * 2.4, F.y(.43), .008), T.at(s * 1.3, F.y(.425), .012), T.front(s * .035, F.y(.37), .014), T.front(-s * .012, F.y(.31), .014)]), () => [.016, .006], s > 0 ? lace : light(kim, .4), { n: 10, seg: 6, ink: .5 })); decal(b, raised(T, .005), [[-.026, F.y(.415)], [.026, F.y(.415)], [0, F.y(.34)]], g.skin);
+  // laced cuirass
+  shell(b, T, F.y(.06), F.y(.335), (a, v) => v < .02 || v > .98 ? .004 : .02 + .004 * Math.sin(v * 7 * TAU), (u, v) => v > .94 ? GOLD : plates(7)(v), { n: 42, seg: 24 }); b.both(s => b.surf(3, 5, (u, v) => { const x = s * .07 * F.w + (u - .5) * .05, y = lerp(F.y(.3), F.y(.405), v); return T.front(x, y, .024 - .006 * v); }, lac, { open: true, ink: .6 }));
+  // thigh plates
+  for (let i = 0; i < 8; i++) { const a = (i + .5) / 8 * TAU, f = k => (u, v) => { const q = a + (u - .5) * .68 * (1 - .06 * v), R = lerp(.142, .215, v) + k; return [Math.sin(q) * R, lerp(F.y(.03), F.H - .17, v), Math.cos(q) * R * .86]; }, o = { a: CLOTH, piv: [0, F.H, 0], open: true, amp: 1.4 }; b.surf(3, 20, f(.004), (u, v) => v > .93 ? GOLD : plates(4.9)(v), { ...o, flip: true, ink: .7 }); b.surf(3, 2, f(-.002), INK, { ...o, ink: 0 }); }
+  belt(b, F, .03, .09, .028, 0xe3d4ae, 0xb89a5a); b.ball([0, F.y(.06), T.ring(F.y(.06))[1] + .026], [.03, .022, .014], 0xe3d4ae, { ink: .6 }); b.both(s => lock(b, [add([0, F.y(.055), T.ring(F.y(.06))[1] + .03], [s * .01, 0, 0]), [s * .035, F.y(-.01), .15], [s * .04, F.y(-.08), .165]], .013, 0xe3d4ae, { a: CLOTH, piv: [0, F.H, 0], ink: .5 }));
+  // short sword at the left hip
+  b.group(B => { const C = curve([[0, 0, .16], [0, .018, .0], [0, .012, -.2], [0, -.03, -.38]]); sweep(B, C, () => [.014, .02], t => t < .06 ? GOLD : t > .94 ? GOLD : 0x2a2034, { t0: .3, n: 12, seg: 8, ref: [1, 0, 0], ink: .7 }); sweep(B, C, () => [.012, .015], t => Math.floor(t * 30) % 2 ? 0xe9e0cf : lace, { t1: .26, n: 9, seg: 7, ref: [1, 0, 0], ink: .7 }); B.ball([0, .018, .0], [.03, .032, .01], GOLD, { ink: .6, seg: 9 }); }, { at: [.155, F.y(.06), .03], r: [-.25, -.2, 0] });
+  const A = arms(b, P, F, t => t < .55 ? kim : g.skin, { glove: lac, more: (C, r, o) => { sweep(b, C, t => r(t) + .012 + .02 * smooth(.1, .55, t), kim, { ...o, t0: .06, t1: .58, n: 9 }); cuff(b, C, r, o, .58, .98, .012, v => Math.floor(v * 7) % 3 === 1 ? lace : lac, GOLD, .08); } });
+  b.both(s => { const o = { ...(s < 0 ? A.R : A.L).o, w: 0 }, S = F.S(s); shoulderCap(b, F, s, .058, kim, o); const f = k => (u, v) => { const q = (u - .5) * 2, t = v; return [S[0] + s * (.03 + .062 * Math.sin(Math.min(1, t * 2.2) * PI / 2) + .02 * t - .03 * q * q + k), S[1] + .062 - .05 * (1 - Math.cos(Math.min(1, t * 2.2) * PI / 2)) - .165 * t, q * .088]; }; b.surf(8, 20, f(0), (u, v) => v < .06 || v > .95 || u < .05 || u > .95 ? GOLD : plates(5.2)(v), { ...o, open: true, flip: s < 0, ink: .8 }); b.surf(6, 6, f(-.007), dark(lace, .4), { ...o, open: true, flip: s > 0, ink: 0 }); });
+  const kat = B => { B.cyl([0, -.15, 0], .017, .018, .2, 0x2a2034, { ink: .7 }); for (let i = 0; i < 4; i++) B.ball([0, -.12 + i * .045, 0], [.0195, .011, .0195], i % 2 ? lace : kim, { ink: 0, seg: 7 }); B.cyl([0, .05, 0], .05, .05, .014, GOLD, { ink: .7, seg: 12 }); const bl = []; for (let i = 0; i <= 6; i++) { const t = i / 6; bl.push([-.016 + .1 * t * t, .06 + .8 * t]); } const bk = bl.map(([x, y], i) => [x + .036 * (i === 6 ? 0 : 1), y]).reverse(); for (let i = 0; i < 6; i++) B.plate([0, 0, 0], [bl[i], [bl[i][0] + .036, bl[i][1]], [bl[i + 1][0] + (i === 5 ? .004 : .036), bl[i + 1][1]], bl[i + 1]], .014, 0xe6eefa, { r: [0, -PI / 2, 0], ink: .7 }); };
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r, { gold: 0x3a2a2a, metal: 0xe6eefa }, P.weapon === 'katana' ? { make: kat } : {}); if (P.shield) shieldOn(b, F, A.L, 1, P.shield); if (eq?.cloak) cloak(b, F, lace, dark(lace, .45), { trim: GOLD, len: .09 });
+  b.group(() => { const h = head(b, P, F, g), r = h.r, c = g.hair, z = F.hz; cap(b, h, hairline(.58, -.15, -.7), .07, c); b.both(s => lock(b, [onHead(h, s * 1.05, .5, .05), onHead(h, s * 1.22, 0, .1), onHead(h, s * 1.2, P.female ? -1.0 : -.45, P.female ? .2 : .04)], r * .17, c, { ...h.N, ref: [s, 0, .4], ink: .45 })); if (P.female) bangs(b, h, c, { part: 0, to: .22, n: 7, drop: .05, w: .24, flat: true }); else b.both(s => lock(b, [onHead(h, s * .15, .95, .03), onHead(h, s * .4, .72, .16), onHead(h, s * .7, .34, .1)], r * .12, c, { ...h.N, ref: [s * .5, .3, 1], ink: .4 }));
+    if (P.helm) { const e = hairline(.5, .2, -.1), dk = lac; helmet(b, h, e, dk, GOLD, .24); for (let i = 0; i < 8; i++) { const a = (i + .5) / 8 * TAU; sweep(b, curve([onHead(h, a, Math.max(.45, e(a) + .2), .28), add(onHead(h, a, .82, .28), [0, r * .1, 0]), [Math.sin(a) * r * .1, h.y(1.27), z - r * .06 + Math.cos(a) * r * .1]]), () => r * .035, GOLD, { ...h.N, n: 7, seg: 5, ink: 0 }); } b.ball([0, h.y(1.28), z - r * .06], [r * .14, r * .1, r * .14], GOLD, { ...h.N, ink: .6, seg: 8 });
+      for (const k of [0, 1]) b.surf(26, 16, (u, v) => { const a = lerp(.95, TAU - .95, u), R = r * lerp(1.22, 1.75, v) - k * .006; return [Math.sin(a) * R, h.y(lerp(.3, -.85, v) + .12 * Math.cos(a) * v), z + Math.cos(a) * R]; }, k ? dark(lace, .45) : (u, v) => v > .94 ? GOLD : plates(3.95)(v), { ...h.N, open: true, flip: !k, ink: k ? 0 : .8 }); b.surf(14, 3, (u, v) => { const a = lerp(-.95, .95, u), R = r * lerp(1.14, 1.5, v); return [Math.sin(a) * R, h.y(.56 - .08 * v), z + Math.cos(a) * R]; }, lac, { ...h.N, open: true, flip: true, ink: .8 });
+      b.both(s => { const p = [s * r * .1, h.y(.78), z + r * 1.2]; sweep(b, curve([p, add(p, [s * r * .5, r * .3, r * .05]), add(p, [s * r * .78, r * .95, -r * .05]), add(p, [s * r * .66, r * 1.55, -r * .15])]), t => [r * .15 * (1.03 - t) ** .6, r * .035], GOLD, { ...h.N, n: 12, seg: 6, ink: .6 }); }); b.ball([0, h.y(.78), z + r * 1.24], [r * .17, r * .17, r * .08], lace, { ...h.N, ink: .6 }); }
+    else { const k = [0, h.y(1.1), z - r * .5]; for (let i = 0; i < 9; i++) { const a = i / 9 * TAU, p = onHead(h, a, .58, .07); lock(b, [p, add(onHead(h, a, .88, .1), [0, .004, 0]), k], r * .22, i % 2 ? c : light(c, .12), { ...h.N, ref: unit([Math.sin(a), .8, Math.cos(a)]), blunt: true, ink: .3, n: 6 }); } b.cyl(add(k, [0, -r * .02, 0]), r * .17, r * .15, r * .24, lace, { ...h.N, ink: .6 }); const t = add(k, [0, r * .22, 0]); if (P.female) sweep(b, curve([t, add(t, [0, .05, -.06]), add(t, [0, -.08, -.14]), add(t, [.02, -.28, -.14]), add(t, [.01, -.42, -.1])]), q => r * .3 * Math.sin(PI * (.2 + .79 * q)) + .001, c, { ...h.N, a: TAIL, amp: .3, piv: t, n: 16, ink: .7 }); else for (let i = -2; i <= 2; i++) lock(b, [t, add(t, [i * r * .1, r * .3, -r * .1]), add(t, [i * r * .24, r * .34 - Math.abs(i) * r * .06, -r * .5]), add(t, [i * r * .3, r * .02, -r * .85])], r * .17, i % 2 ? light(c, .12) : c, { ...h.N, ref: [i * .2, 1, 0], ink: .5 });
+      b.surf(24, 2, (u, v) => { const a = u * TAU, p = h.L.at(a, h.y(lerp(.4, .58, v) - .12 * Math.max(0, -Math.cos(a))), r * (P.female ? .2 : .13)); return p; }, kim, { ...h.N, ink: .5 }); decal(b, { front: (x, y, l) => h.L.front(x, y, r * (P.female ? .2 : .13) + .003) }, disc(r * .075, 9).map(p => [p[0], p[1] + h.y(.49)]), lace, h.N); b.both(s => lock(b, [onHead(h, PI + s * .1, .42, .14), onHead(h, PI + s * .2, .1, .4), onHead(h, PI + s * .25, -.5, .5)], r * .12, kim, { ...h.N, a: TAIL, amp: .4, piv: onHead(h, PI, .42, .14), ink: .5 })); }
+  }, nod(F)); return A.K.swing;
+}
+
+function tourist(b, P, F, g, eq) {
+  const sk = g.skin, shirt = 0xff7350, pant = 0xd9c48f, T = F.T, mail = eq && isMail(eq.armor), leaf = 0x2fae8a, flo = [0xfff0c8, 0xffd24a, 0xffa8c0];
+  legs(b, P, F, { leg: () => sk, shoe: 0x4a90c0, foot: 1.06, more: (s, C, r, o) => { sweep(b, C, t => r(t) + .014 + .014 * smooth(.1, .46, t), t => t > .44 ? dark(pant, .14) : pant, { ...o, t0: .03, t1: .47, n: 10 }); sweep(b, C, t => r(t) + .004, INK, { ...o, t0: .3, t1: .466, n: 3, flip: true, ink: 0 }); cuff(b, C, r, o, .8, .97, .01, v => v > .55 && v < .75 ? 0xe05a50 : 0xfffaf0); } });
+  shell(b, T, T.y0, T.y1, 0, (u, v) => v < .3 ? pant : v < .8 ? dark(shirt, .2) : sk, { n: 20 }); shell(b, T, T.y0, F.y(.04), .012, pant, { n: 4 }); decal(b, raised(T, .002), [[-.02, F.y(.39)], [.02, F.y(.39)], [0, F.y(.34)]], sk);
+  // loud shirt
+  const op = v => .07 + .42 * smooth(.8, 1, v), sg = .02; wrap(b, F, F.y(-.05), F.y(.405), sg, shirt, { a0: op, lining: dark(shirt, .3), edge: light(shirt, .25), seg: 30, n: 12 });
+  const flower = (L, a, y, s, c, gg) => { for (let i = 0; i < 2; i++) paint(b, L, a + (i ? .16 : -.16), y - .012, [[0, .02], [-.02, 0], [0, -.02], [.02, 0]].map(([x, v]) => [x * 1.3 * s, v * .6 * s]), gg, leaf); for (let i = 0; i < 5; i++) { const q = i / 5 * TAU; paint(b, L, a, y, disc(.0105 * s, 6).map(p => [p[0] + Math.sin(q) * .013 * s, p[1] + Math.cos(q) * .013 * s]), gg + .0015 + i * .0002, c); } paint(b, L, a, y, disc(.007 * s, 6), gg + .003, c === flo[1] ? 0xe05a50 : flo[1]); };
+  for (let i = 0; i < 26; i++) { const a = .42 + (i * 2.4) % (TAU - .84), y = F.y(-.02 + .36 * (i * .7549 % 1)); flower(T, a, y, 1.15 + (i % 3) * .15, flo[i % 3], sg + .002); } if (mail) armour(b, F, eq.armor, LEATHER, .03);
+  b.both(s => lock(b, [T.at(s * 1.3, F.y(.425), .012), T.front(s * .055, F.y(.4), .026), T.front(s * .05, F.y(.335), .028)], .024, light(shirt, .25), { ref: [0, .3, 1], ink: .5 }));
+  // camera on a strap
+  const cam = add(T.front(0, F.y(.2)), [0, 0, .045]); b.both(s => sweep(b, curve([T.at(s * 2.5, F.y(.435), .018), T.at(s * 1.4, F.y(.425), .026), add(T.front(s * .07, F.y(.33)), [0, 0, .032]), add(cam, [s * .05, .025, -.005])]), () => [.009, .004], 0x3a2c38, { n: 12, seg: 6, ink: .4 })); b.box(add(cam, [0, -.035, 0]), [.115, .07, .05], 0x3c3644, { ink: .7 }); b.box(add(cam, [0, .012, 0]), [.117, .02, .052], STEEL, { ink: 0 }); b.box(add(cam, [0, .034, 0]), [.045, .02, .035], 0x3c3644, { ink: .6 }); b.cyl(add(cam, [0, -.004, .02]), .027, .025, .035, 0x24202c, { r: [PI / 2, 0, 0], ink: .7, seg: 12 }); b.ball(add(cam, [0, -.004, .054]), [.02, .02, .006], 0x7fd4ff, { glow: .7, ink: 0 }); b.ball(add(cam, [.04, .024, .028]), .009, 0xffe070, { glow: .7, ink: 0, seg: 6 });
+  // rucksack
+  if (!eq?.cloak) { const z = -.16, y = F.y(.06); b.box([0, y, z], [.21, .27, .11], 0x4f8a78, { t: .88 }); b.box([0, y + .03, z - .065], [.14, .11, .04], 0x3f7264, { ink: .7 }); b.box([0, y + .2, z - .005], [.215, .08, .13], 0x3f7264, { ink: .7 }); b.cyl([-.13, y + .3, z], .035, .035, .26, 0xe8b050, { r: [0, 0, -PI / 2], ink: .8 }); b.both(s => { sweep(b, curve([[s * .075, F.y(.37), -.1], add(F.S(s), [-s * .065, .055, .0]), T.front(s * .1 * F.w, F.y(.33), .03), T.front(s * .11 * F.w, F.y(.2), .03), [s * .13, F.y(.1), -.05]]), () => [.016, .006], 0x3f7264, { n: 16, seg: 6, ref: [0, .3, 1], ink: .5 }); b.ball([s * .045, y + .085, z - .088], [.01, .01, .006], GOLD, { ink: 0, seg: 6 }); }); } else cloak(b, F, 0x4f8a78, 0x2c5048, { len: .1 });
+  const A = arms(b, P, F, sk, { more: (C, r, o) => { sweep(b, C, t => r(t) + .016 + .018 * smooth(.05, .42, t), t => t > .385 ? light(shirt, .25) : shirt, { ...o, t0: .02, t1: .42, n: 8, seg: 11 }); sweep(b, C, t => r(t) + .02, dark(shirt, .4), { ...o, t0: .3, t1: .415, n: 2, flip: true, ink: 0 }); if (o.ph) { cuff(b, C, r, o, .88, .95, .006, 0x3a2c38); b.ball(add(C(.91), [.03, .008, .0]), [.01, .017, .017], GOLD, { ...o, w: 1, ink: .4, seg: 8 }); } } }, { left: [[.085, -.18, -.01], [.06, -.24, .13]] }); b.both(s => shoulderCap(b, F, s, .066, shirt, (s < 0 ? A.R : A.L).o));
+  if (P.weapon) hold(b, F, A.R, P.weapon, A.K.r); if (P.shield) shieldOn(b, F, A.L, 1, P.shield);
+  b.group(() => { const h = head(b, P, F, g), r = h.r, c = g.hair; if (P.female) { cap(b, h, hairline(.5, -.25, -.8), .1, c); hairBack(b, h, c, 1.9); hairSides(b, h, c, 1.3); } else shortHair(b, h, c, { top: 0 }); bangs(b, h, c, { part: -.5, to: .28, n: 6, w: .26, flat: true });
+    decal(b, h.L, [[-.34, -.26], [-.12, -.16], [.12, -.16], [.34, -.26], [.3, -.36], [-.3, -.36]].map(([x, v]) => h.q(x, v)), mix(sk, 0xf0605a, .3), { ...h.N, lift: .0018 });
+    if (!headgear(b, h, F, eq, P)) { brimHat(b, h, F, 0xf0d590, { brim: 1.8, curl: .05, droop: 0, fall: .1, band: 0x2f9ab8, bandTo: .24, weave: true, y: .5, tilt: -.56, prof: [[1.1, -.05], [1.08, .25], [1.02, .58], [.8, .84], [.42, .95], [0, .97]] }); }
+    }, nod(F)); return A.K.swing;
+}
+
+// a found helmet worn instead of the usual headgear; false if the hero wears none or only the role's own
+function headgear(b, h, F, eq, P) {
+  const n = eq?.helm || ''; if (!n || /fedora/.test(n)) return false; if (/conical|cornu|dunce/.test(n)) { pointedHat(b, h, F, 0x3b3aa6, 0x24205e); return true; }
+  const st = /elven|leather/.test(n) ? 0x9a7a4a : /orc/.test(n) ? 0x5a5460 : /dwarvish|iron/.test(n) ? 0x8f98ac : STEEL, rim = /orc/.test(n) ? 0x3a3038 : GOLD; helmet(b, h, hairline(.5, .12, -.4), st, rim, .24); b.ball([0, h.y(1.3), F.hz - h.r * .06], h.r * .1, rim, { ...h.N, ink: .5, seg: 7 }); return true;
+}
+// strap from the right shoulder to the left hip
+const strap2 = (b, F, g, color) => { for (const back of [0, 1]) sweep(b, t => { const p = F.T.front(lerp(-.1, .125, t) * F.w, F.y(lerp(.385, .07, t)), g); return back ? [p[0], p[1], -p[2] - .005] : p; }, () => [.013, .006], color, { n: 10, seg: 6, ref: [0, 0, back ? -1 : 1], ink: .5 }); };
+
+const COSTUME = { Arc: archeologist, Bar: barbarian, Cav: caveman, Hea: healer, Kni: knight, Mon: monk, Pri: priest, Rog: rogue, Ran: ranger, Sam: samurai, Tou: tourist, Val: valkyrie, Wiz: wizard };
+// proportions and colouring; w = breadth, H = hip height, [male, female] where they differ
+const BUILD = {
+  Arc: { hair: 0x6e4528, eye: 0x6a8a3a }, Bar: { H: .565, w: [1.27, 1.14], depth: [1.16, 1.06], arm: [1.42, 1.16], leg: [1.25, 1.12], stance: [[.13, -.03, .5], [.13, .055, .4]], skin: 0xdd9f74, hair: 0xd9622a, eye: 0x3a8a5a, mean: true, jaw: 1.08, beard: 0xc4531f },
+  Cav: { H: .55, w: [1.2, 1.06], depth: [1.12, 1.02], arm: [1.34, 1.06], leg: [1.2, 1.04], stance: [[.12, -.02, .5], [.12, .05, .4]], skin: 0xd69a6c, hair: 0x54321e, eye: 0x7a5a2a, jaw: 1.08, beard: 0x4a2a18 },
+  Hea: { H: .55, robe: true, hair: 0xa4683a, eye: 0x2f9a84 }, Kni: { w: [1.1, 1.02], arm: [1.1, .95], leg: [1.08, 1], hair: 0xc9994e, eye: 0x3f78d0 }, Mon: { arm: [1.14, .92], skin: 0xdfa47a, hair: 0x2a1c20, eye: 0x6a4028, stance: [[.11, -.05, .6], [.11, .09, .3]] },
+  Pri: { H: .55, robe: true, hair: 0xdcc48e, eye: 0x7a62d0 }, Rog: { w: [.97, .95], hair: 0x33222e, eye: 0x6ad05a }, Ran: { hair: 0x94562c, eye: 0x4a9a5a }, Sam: { w: [1.05, 1], hair: 0x1e1826, eye: 0x5a3c2c, brow: 0x1e1826, stance: [[.11, -.04, .5], [.11, .06, .3]] },
+  Tou: { w: [1.04, 1], skin: 0xf0b28c, hair: 0xc08444, eye: 0x4a98d0 }, Val: { hair: 0xf4c552, eye: 0x3f86d8 }, Wiz: { H: .55, robe: true, stance: [[.07, 0, .25], [.075, .05, .15]], hair: 0xe9e6f2, eye: 0x5a8cff, beard: 0xf1eefa },
+};
+// role: key of COSTUME; race: 0 human, 1 elf, 2 dwarf, 3 gnome, 4 orc; eq as in monsters.js hero(), weapon and shield already sorted out there
 export function person(role, race, female, eq, o) {
-  const b = new Build(), small = race === 2 || race === 3, big = role === 'Bar';
-  const P = { female, H: small ? .4 : big ? .565 : role === 'Wiz' ? .55 : .575, w: (big ? (female ? 1.14 : 1.27) : 1) * (race === 2 ? 1.16 : race === 3 ? .95 : 1), depth: big ? (female ? 1.06 : 1.16) : 1, torso: small ? .9 : 1, arm: big ? (female ? 1.16 : 1.42) : female ? .88 : 1, leg: big ? (female ? 1.12 : 1.25) : female ? .96 : 1, head: small ? .145 : .135, weapon: o.weapon, shield: o.shield, helm: o.helm, stride: role === 'Wiz' ? .45 : .9,
-    stance: { Val: [[.085, -.045, .5], [.085, .055, .2]], Bar: [[.13, -.03, .5], [.13, .055, .4]], Wiz: [[.07, 0, .25], [.075, .05, .15]] }[role], armAmp: [carryOf(o.weapon) === 'ready' || !o.weapon ? .7 : .22, o.shield ? .25 : .8] };
-  const base = { Val: { hair: 0xf4c552, eye: 0x3f86d8 }, Bar: { hair: 0xd9622a, eye: 0x3a8a5a, mean: true, jaw: 1.08, beard: 0xc4531f }, Wiz: { hair: 0xe9e6f2, eye: 0x5a8cff, beard: 0xf1eefa } }[role], g = { skin: role === 'Bar' ? 0xdd9f74 : SKIN, ...base };
-  if (race === 1) Object.assign(g, { skin: 0xf2d0ac, ears: 'point' }); if (race === 3) g.ears = 'point'; if (race === 4) Object.assign(g, { skin: 0x7f9f5a, ears: 'point', tusks: true, mean: true, hair: role === 'Wiz' ? g.hair : 0x3a2a30, beard: undefined }); if (race === 2 && role === 'Val') g.beard = undefined; if (female) g.beard = undefined;
+  const b = new Build(), small = race === 2 || race === 3, B = BUILD[role], q = (v, d) => Array.isArray(v) ? v[female ? 1 : 0] : v ?? d;
+  const P = { female, H: small ? .4 : B.H || .575, w: q(B.w, 1) * (race === 2 ? 1.16 : race === 3 ? .95 : 1), depth: q(B.depth, 1), torso: small ? .9 : 1, arm: q(B.arm, female ? .88 : 1), leg: q(B.leg, female ? .96 : 1), head: small ? .145 : .135, weapon: o.weapon, shield: o.shield, helm: o.helm, stride: B.robe ? .45 : .9,
+    stance: B.stance || (B.robe ? [[.07, 0, .25], [.075, .05, .15]] : [[.085, -.045, .5], [.085, .055, .2]]), armAmp: [carryOf(o.weapon) === 'ready' || !o.weapon ? .7 : .22, o.shield ? .25 : .8] };
+  const g = { skin: B.skin || SKIN, hair: B.hair, eye: B.eye, brow: B.brow, mean: B.mean, jaw: B.jaw, beard: B.beard };
+  if (race === 1) Object.assign(g, { skin: 0xf2d0ac, ears: 'point' }); if (race === 2) g.beard ??= mix(g.hair, 0xb0562a, .5); if (race === 3) g.ears = 'point'; if (race === 4) Object.assign(g, { skin: 0x7f9f5a, ears: 'point', tusks: true, mean: true, hair: role === 'Wiz' ? g.hair : 0x3a2a30, beard: undefined }); if (female) g.beard = undefined;
   const F = frameOf(P); b.hip = F.H; const swing = COSTUME[role](b, P, F, g, eq), geo = b.done(); geo.userData.swing = swing; geo.userData.face = F.hy; return geo;
 }

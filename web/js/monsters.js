@@ -1,7 +1,7 @@
 // Every monster species, built from a body plan per letter class plus species colours and features.
 import { Build, mix, dark, light, LEG, ARM, WING, TAIL, HEAD, WOBBLE, SPIN, WEAPON, FLAME } from './build.js';
 import { NHC } from './palette.js';
-import { person, dressed } from './people.js';
+import { person } from './people.js';
 
 const INK = 0x1a1226, GOLD = 0xf2c14e, STEEL = 0xb9c4d8, BONE = 0xefe3c4, WOOD = 0x8a5530, RED = 0xd0303a, SKIN = 0xe8b088, EYE = 0xfff3c0;
 const PI = Math.PI;
@@ -203,16 +203,10 @@ const ROLE = {
   Wiz: { robe: 0x3a3a9c, trim: 0xf0c850, sash: 0xf0c850, top: 0x3a3a9c, hat: 'wizard', hatC: 0x3a3a9c, hair: 0xe8e4f0, beard: 0xe8e4f0, beardLen: .7, weapon: 'staff', cloak: 0x5a48b8 },
 };
 export const ROLES = Object.keys(ROLE); // same order as roles[] in role.c
-const RACE = { 1: { ears: 'point', earLen: 1.05, skin: 0xf2d0ac, hair: 0xf0e0a8 }, 2: { legs: .27, bulk: 1.3, torso: .36, head: .19, beard: 0xb0562a, beardLen: .5 }, 3: { legs: .27, bulk: 1.05, torso: .3, head: .2, beard: 0xf0ece0, ears: 'point', earLen: .5 }, 4: { skin: 0x7c9c58, face: 'tusk', ears: 'point', mean: true } };
 const weaponKind = n => !n ? null : /two-handed|runesword|tsurugi/.test(n) ? 'greatsword' : /katana|long samurai|samurai|scimitar|curved sword|saber/.test(n) ? 'katana' : /sword/.test(n) ? 'sword' : /dagger|knife|athame|scalpel|stiletto|crys|tooth/.test(n) ? 'dagger' : /battle|double-headed/.test(n) ? 'battleaxe' : /pick|mattock/.test(n) ? 'pick' : /^axe/.test(n) ? 'axe' : /hammer/.test(n) ? 'hammer' : /mace|morning/.test(n) ? 'mace' : /club|hose|aklys/.test(n) ? 'club' : /flail/.test(n) ? 'flail' : /staff/.test(n) ? 'quarterstaff' : /trident/.test(n) ? 'trident' : /spear|javelin|lance/.test(n) ? 'spear' : /crossbow$/.test(n) ? 'crossbow' : /bow$/.test(n) ? 'bow' : /whip/.test(n) ? 'whip' : /pole|glaive|partisan|hook|halberd|poleaxe|cleaver/.test(n) ? 'polearm' : /wand/.test(n) ? 'wandy' : null;
 // eq: names of what the hero visibly wears and wields, or null
 export function hero(role, race, female, eq) {
-  const R = ROLES[role] || 'Val'; if (dressed(R)) { const sh = eq ? eq.shield : R === 'Val' && 'round'; return person(R, race, female, eq, { weapon: eq ? weaponKind(eq.wep) : ROLE[R].weapon, shield: !sh ? null : /orc|uruk/i.test(sh) ? { c: 0x4a4038, plain: true } : /elven|blue/.test(sh) ? { c: 0x3a90b0, plain: true, rim: 0xe8f0ff } : /silver|reflection/.test(sh) ? { c: 0xe8f0ff, plain: true } : {}, helm: R === 'Val' || !!eq?.helm }); }
-  const o = { ...ROLE[ROLES[role] || 'Val'] }, r = RACE[race] || {}; const hairy = o.hair; Object.assign(o, r); if (race === 1 && hairy !== undefined) o.hair = hairy; if (r.skin && o.top === SKIN) o.top = o.sleeve = r.skin; if (role === 2) { o.pant = o.boot = o.sleeve = o.skin ?? SKIN; }
-  if (female) { delete o.beard; if (!o.hairStyle || o.hairStyle === 'short' || o.hairStyle === 'bald') o.hairStyle = role === 5 ? 'pony' : 'long'; if (o.hair === undefined) o.hair = 0x6a3a28; }
-  if (eq) { o.weapon = weaponKind(eq.wep); delete o.weapon2; if (!o.weapon) delete o.weapon; if (eq.shield) o.shield ??= /orc|uruk/i.test(eq.shield) ? 0x4a4038 : /elven|blue/.test(eq.shield) ? 0x3a90b0 : /silver|reflection/.test(eq.shield) ? 0xe8f0ff : 0x8a5a3a; else delete o.shield;
-    if (eq.helm && !['plume', 'horned', 'helm', 'wizard'].includes(o.hat)) { o.hat = /conical|cornu|dunce/.test(eq.helm) ? 'wizard' : /fedora/.test(eq.helm) ? 'fedora' : 'helm'; o.hatC = o.hat === 'wizard' ? 0x3a3a9c : o.hat === 'fedora' ? 0x7a4e2c : STEEL; } if (eq.cloak && o.cloak === undefined) o.cloak = 0x7a5a9a; if (eq.armor && /plate|mail|splint|bronze|mithril/.test(eq.armor) && o.plate === undefined && o.robe === undefined) { o.plate = /bronze/.test(eq.armor) ? 0xd09a50 : /crystal/.test(eq.armor) ? 0xc0f4ff : /mithril/.test(eq.armor) ? 0xe8f4ff : 0xb8c2d4; o.pads = o.plate; } }
-  const b = new Build(); biped(b, o); return b.done();
+  const R = ROLES[role] || 'Val'; const sh = eq ? eq.shield : /Val|Kni|Pri/.test(R) && 'round'; return person(R, race, female, eq, { weapon: eq ? weaponKind(eq.wep) : ROLE[R].weapon, shield: !sh ? null : /orc|uruk/i.test(sh) ? { c: 0x4a4038, plain: true } : /elven|blue/.test(sh) ? { c: 0x3a90b0, plain: true, rim: 0xe8f0ff } : /silver|reflection/.test(sh) ? { c: 0xe8f0ff, plain: true } : {}, helm: R === 'Val' || !!eq?.helm });
 }
 
 // ---------------------------------------------------------------- species -> model
