@@ -1,0 +1,6 @@
+# nethack-iso: system configuration for the browser port.
+# There is one local player, so nothing is restricted.
+WIZARDS=*
+EXPLORERS=*
+GENERICUSERS=play player game games nethack nethacker
+SEDUCE=1
