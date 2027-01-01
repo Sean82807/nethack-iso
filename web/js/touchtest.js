@@ -4,6 +4,7 @@ export async function touch() {
   const errs = []; addEventListener('error', e => errs.push(e.message)); addEventListener('unhandledrejection', e => errs.push(String(e.reason)));
   const cap = Element.prototype.setPointerCapture; Element.prototype.setPointerCapture = () => {}; // refuses made-up pointers
   const w = window.nhWorld, u = window.nhUI, V = document.querySelector('#view'), St = document.querySelector('#stick'), o = { stick: [] };
+  St.hidden = false; // off by default
   const P = (el, t, x, y, id = 1) => el.dispatchEvent(new PointerEvent(t, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: x, clientY: y, bubbles: true, cancelable: true, button: 0 }));
   const tap = async (x, y, hold = 60) => { const el = document.elementFromPoint(x, y); P(el, 'pointerdown', x, y); await zz(hold); P(el, 'pointerup', x, y); el.dispatchEvent(new MouseEvent('click', { clientX: x, clientY: y, bubbles: true })); await zz(700); return el.id || el.className || el.tagName; };
   const esc = async () => { for (let i = 0; i < 5 && u.stack.length; i++) await key('Escape'); }, pos = () => [w.ux, w.uy], r = St.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
