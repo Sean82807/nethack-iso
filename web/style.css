@@ -63,3 +63,11 @@ button:focus-visible,.row:focus-visible{outline:2px solid var(--teal);outline-of
 }
 @media (max-height:520px){#log{width:46vw;left:27vw;top:6px}#chips{max-width:calc(27vw - 20px)}#acts{grid-template-columns:repeat(5,48px)}#acts button{height:46px}#stick{width:112px;height:112px}#pick .side{height:100%;width:56vw}}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01s!important}}
+
+/* Netlify's free plan draws a badge in the bottom right corner: keep the controls clear of it */
+body:has(#nl-badge-frame) #acts{bottom:66px}
+body:has(#nl-badge-frame) :is(#title,#pick .side){padding-bottom:70px}
+body:has(#nl-badge-frame) #layer>.back:not(.low){padding-bottom:66px}
+body:has(#nl-badge-frame) .panel{max-height:min(82vh,760px,100vh - 80px)}
+@media (max-width:760px),(max-height:520px){body:has(#nl-badge-frame) #layer>.back.low{padding-bottom:66px}}
+@media (max-width:480px){body:has(#nl-badge-frame) #vitals{bottom:66px}}
