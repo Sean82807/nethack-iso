@@ -9,7 +9,7 @@ import { object, feature } from './objects.js';
 const N = COLS * ROWS, PI = Math.PI, DIR = new THREE.Vector3(1, 1.27, 1).normalize(), UP = new THREE.Vector3(0, 1, 0);
 const EXPL = [0x5a4a8a, 0x90e050, 0x9a7040, 0x50a0ff, 0xd070ff, 0xff7a20, 0x90e8ff]; // explosion types in display.h order
 const ZAP = [0xff60ff, 0xff7a20, 0x90e8ff, 0xb090ff, 0xffffff, 0xffff70, 0x90e050, 0xa0ff40]; // missile fire cold sleep death lightning poison acid
-const isWall = b => b >= 1 && b <= 11, isDoor = b => b >= 12 && b <= 16, isCorr = b => b === 21 || b === 22 || b === 80, isFluid = b => b >= 32 && b <= 34 || b >= 39 && b <= 41 || b === 81, isHall = b => b >= 17 && !isCorr(b), isGate = b => b >= 13 && b <= 16 || b === 37 || b === 38;
+const isWall = b => b >= 1 && b <= 11, isDoor = b => b >= 12 && b <= 16, isCorr = b => b === 21 || b === 22 || b === 80, isFluid = b => b >= 32 && b <= 34 || b >= 39 && b <= 41 || b === 81, isHall = b => b >= 17 && !isCorr(b), isGate = b => b >= 13 && b <= 16 || b === 18 || b === 37 || b === 38;
 const CLEAR = .28; // opacity of a wall with something behind it
 const hash = (x, y) => { let h = x * 374761393 + y * 668265263; h = (h ^ h >> 13) * 1274126177; return ((h ^ h >> 16) >>> 0) / 4294967296; };
 const ease = t => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
@@ -80,7 +80,7 @@ export class World {
       const edge = f => (f(x, y - 1) ? 1 : 0) + (f(x + 1, y) ? 2 : 0) + (f(x, y + 1) ? 4 : 0) + (f(x - 1, y) ? 8 : 0);
       if (isWall(b)) {
         const front = hall(x, y + 1) || hall(x + 1, y) || hall(x + 1, y + 1), back = hall(x, y - 1) || hall(x - 1, y) || hall(x - 1, y - 1); let h = front && !back ? 1.3 : front ? .42 : .12;
-        if (rough) h *= .72 + s * .55; const corner = b >= 3 && b <= 7 || (b >= 8 && s > .3); const post = corner && !rough, top = post ? h + (h > 1 ? .14 : .08) : h; this.walls.set(i, { post, h: top, s }); if (h > .3) this.tall.set(i, [.5, .5, top]);
+        if (rough) h *= .72 + s * .55; const corner = b >= 3 && b <= 7 || (b >= 8 && s > .3); const post = corner && !rough, top = post ? h + (h > 1 ? .14 : .08) : h; this.walls.set(i, { post, h: top, s }); if (h > .3) this.tall.set(i, [.5, .5, top, 0]);
         if (h > .85 && !corner && !rough || h > .9 && rough && s > .8) { const S = hall(x, y + 1), E = hall(x + 1, y), f = S ? i + COLS : i + 1; if ((S || E) && this.lit[f] && (S ? x : y) % 5 === 2) { this.put('sconce', x, .06, y, S ? 0 : PI / 2, 1, 0, 0, s); this.lights.push([x + (S ? 0 : .8), y + (S ? .8 : 0), this.theme.fire, .75, 3.2, s * 9]); } }
         continue;
       }
@@ -104,7 +104,7 @@ export class World {
     if (!f.u) { const g = ghostMats(), geo = f.m.children[0].geometry; f.u = g.u; for (const mat of g.all) { const m = new THREE.Mesh(geo, mat); m.renderOrder = mat.userData.order; f.m.add(m); } }
     f.u.uAlpha.value = a; f.m.children.forEach((c, k) => { c.visible = k < 2 ? a >= 1 : a < 1; });
   }
-  // finds the walls and doors between the camera and a figure or an item: rays from points on it against the blocks nearby
+  // finds the walls, doors and trees between the camera and a figure or an item: rays from points on it against the blocks nearby
   reveal() {
     const H = this.hides; H.clear(); const hit = new Map();
     const test = (x, z, y0, h, r) => {
@@ -113,7 +113,7 @@ export class World {
         const px = x + l * r, pz = z - l * r, py = y0 + h * v; let any = false;
         for (let dz = 0; dz < 3; dz++) for (let dx = 0; dx < 3; dx++) {
           const i = (Z + dz) * COLS + X + dx, b = X + dx < COLS && Z + dz < ROWS && this.tall.get(i); if (!b) continue; const ox = X + dx - px, oz = Z + dz - pz;
-          if (Math.max(0, (ox - b[0]) / DIR.x, (oz - b[1]) / DIR.z) < Math.min((ox + b[0]) / DIR.x, (oz + b[1]) / DIR.z, (b[2] - py) / DIR.y)) { any = true; hit.set(i, 1); }
+          if (Math.max(0, (ox - b[0]) / DIR.x, (oz - b[1]) / DIR.z, (b[3] - py) / DIR.y) < Math.min((ox + b[0]) / DIR.x, (oz + b[1]) / DIR.z, (b[2] - py) / DIR.y)) { any = true; hit.set(i, 1); }
         }
         if (any) n++;
       }
@@ -130,7 +130,7 @@ export class World {
   place(i, cm, x, y, fl, keep) {
     const horiz = fl & 0x40, rot = isDoor(cm) || cm === 17 || cm >= 35 && cm <= 38 ? (horiz || cm === 17 && isWall(this.bg(x - 1, y)) ? PI / 2 : 0) : cm === 28 || cm === 29 || cm === 30 ? PI / 4 : cm === 25 || cm === 84 ? PI / 4 : 0, key = i + (cm > 41 ? N : 0); keep.add(key);
     const old = this.feat.get(key), g = this.get('f' + cm, () => feature(cm, this.theme)); if (g.light) this.lights.push([x, y, g.light, .8, 2.6, i]);
-    if (isGate(cm)) { const b = g.geo.boundingBox, a = Math.max(-b.min.x, b.max.x), c = Math.max(-b.min.z, b.max.z); this.tall.set(i, rot ? [c, a, b.max.y] : [a, c, b.max.y]); }
+    if (isGate(cm)) { const b = g.geo.boundingBox, a = Math.max(-b.min.x, b.max.x), c = Math.max(-b.min.z, b.max.z); this.tall.set(i, [...rot ? [c, a] : [a, c], b.max.y, cm === 18 ? .7 : 0]); } // a tree hides things with its crown only
     if (old && old.cm === cm && old.rot === rot) return; if (old) this.scene.remove(old.m); const m = this.figure(g.geo, this.mObj); m.position.set(x, .01, y); m.rotation.y = rot; this.scene.add(m); this.feat.set(key, { cm, rot, m });
   }
 
