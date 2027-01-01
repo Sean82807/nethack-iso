@@ -35,7 +35,7 @@ python -m http.server 8733 --directory web
 | `tools/` | 빌드와 엔진 테스트 |
 | `web/js/engine.js` | 엔진과 화면 사이의 연결 |
 | `web/js/world.js`, `shaders.js`, `build.js` | 쿼터뷰 렌더러 |
-| `web/js/monsters.js`, `objects.js`, `palette.js` | 모델과 지역별 색 |
+| `web/js/people.js`, `monsters.js`, `objects.js`, `palette.js` | 모델과 지역별 색 |
 | `web/js/ui.js`, `input.js`, `ko.js` | 화면, 입력, 한국어 문구 |
 | `web/engine/` | 빌드 결과물 |
 

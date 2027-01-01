@@ -44,27 +44,31 @@ vec3 finish(vec3 c,float a){ c=c/(1.+max(max(c.r,max(c.g,c.b))-1.,0.)*.8); retur
 `;
 const VERT = `
 precision highp float;
-attribute vec3 aCol,aAnim,aPiv,aOut; attribute float aGlow;
+attribute vec3 aCol,aAnim,aPiv,aOut; attribute float aGlow,aUp; attribute vec4 aBend; // the last two only on jointed figures, else 0
 #ifdef INST
 attribute vec4 iPos; attribute vec4 iDat;
 #endif
-uniform float uTime,uMove,uAtk,uPh,uInk;
+uniform float uTime,uMove,uAtk,uPh,uInk; uniform vec4 uSwing; // right shoulder when winding up and striking, elbow, turn of the body
 varying vec3 vN,vCol,vW; varying float vGlow; varying vec2 vLp;
 #ifdef INST
 varying vec4 vDat; varying vec3 vObj;
 #endif
 mat2 R(float a){ float c=cos(a),s=sin(a); return mat2(c,s,-s,c); }
+void bend(inout vec3 p,inout vec3 n,float a){ mat2 m=R(a*aBend.w); vec3 j=p-aBend.xyz; j.yz=m*j.yz; n.yz=m*n.yz; p=j+aBend.xyz; }
 void anim(inout vec3 p,inout vec3 n){
+  if(aBend.w>0.){ float s=uTime*11.+aAnim.y; if(aAnim.x<1.5) bend(p,n,max(0.,-cos(s))*1.25*uMove*aAnim.z); else bend(p,n,-.3*uMove*aAnim.z+(aPiv.x<0.?uSwing.z*max(uAtk,uAtk*.2):0.)); }
   float k=aAnim.x,ph=aAnim.y,am=aAnim.z,t=uTime; vec3 q=p-aPiv;
   if(k<.5){}
   else if(k<1.5){ mat2 m=R(sin(t*11.+ph)*.62*uMove*am); q.yz=m*q.yz; n.yz=m*n.yz; p=q+aPiv; }
-  else if(k<2.5||(k>7.5&&k<8.5)){ float a=sin(t*11.+ph)*.5*uMove*am+sin(t*1.8+ph+uPh)*.05; a-=uAtk*(aPiv.x<0.?1.5:.5); mat2 m=R(a); q.yz=m*q.yz; n.yz=m*n.yz; p=q+aPiv; }
+  else if(k<2.5||(k>7.5&&k<8.5)){ float a=sin(t*11.+ph)*.5*uMove*am+sin(t*1.8+ph+uPh)*.05; a+=aPiv.x<0.?(uAtk<0.?-uAtk*uSwing.x:uAtk*uSwing.y):-.5*max(uAtk,0.); mat2 m=R(a); q.yz=m*q.yz; n.yz=m*n.yz; p=q+aPiv; }
   else if(k<3.5){ float a=sin(t*(6.+am*4.)+uPh)*.38*am*sign(aPiv.x+1e-4); mat2 m=R(a); q.xy=m*q.xy; n.xy=m*n.xy; p=q+aPiv; }
   else if(k<4.5){ float d=length(q),a=sin(t*2.6+ph+uPh-d*3.)*.24*am*min(1.,d*2.2)*(1.+uMove); mat2 m=R(a); q.xz=m*q.xz; q.xy=R(a*.4)*q.xy; p=q+aPiv; }
   else if(k<5.5){ mat2 m=R(sin(t*1.1+ph+uPh)*.13+uAtk*.1), m2=R(sin(t*1.9+ph)*.05-uAtk*.3); q.xz=m*q.xz; n.xz=m*n.xz; q.yz=m2*q.yz; n.yz=m2*n.yz; p=q+aPiv; }
   else if(k<6.5){ float s=sin(t*3.1+uPh)*.06+uAtk*.25; p.y*=1.+s; p.xz*=1.-s*.5; p.x+=sin(t*2.3+p.y*4.+uPh)*.02; }
   else if(k<7.5){ mat2 m=R(-t*3.2*am+ph); p.xz=m*p.xz; n.xz=m*n.xz; }
+  else if(k>9.5){ p.z-=sin(t*11.)*.42*am*uMove*max(0.,aPiv.y-p.y)*clamp(p.x*8.,-1.,1.); p.x+=sin(t*1.7+p.y*5.+uPh)*.02*max(0.,aPiv.y-p.y); }
   else { p.xz+=vec2(sin(t*7.+ph+p.y*7.),cos(t*6.+ph*2.+p.y*6.))*.09*p.y; p.y*=1.+.14*sin(t*10.+ph); }
+  if(aUp>0.){ float y=(sin(t*11.)*.17*uMove+sin(t*.9+uPh)*.03+uAtk*uSwing.w)*min(1.,aUp*7.); mat2 m=R(y); p.xz=m*p.xz; n.xz=m*n.xz; p.z+=aUp*(.14*uMove+.22*max(uAtk,0.)*abs(uSwing.w)*3.); }
   p.y*=1.+.012*sin(t*2.+uPh);
 }
 void main(){
@@ -77,14 +81,14 @@ void main(){
   #endif
   vN=normalize(nm*n); vCol=aCol; vGlow=aGlow; vW=w.xyz;
   #ifdef OUTLINE
-  w.xyz+=normalize(nm*o)*uInk; 
+  float ol=length(o); w.xyz+=normalize(nm*o+vec3(0.,1e-5,0.))*uInk*ol;
   #endif
   gl_Position=projectionMatrix*viewMatrix*w;
   #ifdef OUTLINE
   gl_Position.z+=.0006;
   #endif
 }`;
-const own = () => ({ uMove: { value: 0 }, uAtk: { value: 0 }, uPh: { value: 0 }, uTint: { value: new THREE.Vector4(1, 1, 1, 0) }, uFlash: { value: 0 }, uAlpha: { value: 1 }, uLit: { value: 0 } });
+const own = () => ({ uSwing: { value: new THREE.Vector4(0, -1.5, 0, 0) }, uMove: { value: 0 }, uAtk: { value: 0 }, uPh: { value: 0 }, uTint: { value: new THREE.Vector4(1, 1, 1, 0) }, uFlash: { value: 0 }, uAlpha: { value: 1 }, uLit: { value: 0 } });
 const mk = (frag, { defs = {}, u = {}, ...o } = {}) => new THREE.ShaderMaterial({ uniforms: { ...G, ...own(), ...u }, vertexShader: VERT, fragmentShader: frag, defines: defs, ...o });
 
 const F_MODEL = FRAG + `

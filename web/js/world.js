@@ -13,6 +13,7 @@ const isWall = b => b >= 1 && b <= 11, isDoor = b => b >= 12 && b <= 16, isCorr 
 const CLEAR = .28; // opacity of a wall with something behind it
 const hash = (x, y) => { let h = x * 374761393 + y * 668265263; h = (h ^ h >> 13) * 1274126177; return ((h ^ h >> 16) >>> 0) / 4294967296; };
 const ease = t => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
+const swingAt = p => p < .3 ? -ease(p / .3) : p < .55 ? 2 * ease((p - .3) / .25) - 1 : 1 - ease((p - .55) / .45); // wind up, strike, recover
 
 export class World {
   constructor(canvas) {
@@ -137,7 +138,7 @@ export class World {
   // ------------------------------------------------------------ figures and items
   drop(e) { this.scene.remove(e.g); }
   make(geo, spec, extra = {}) {
-    const g = new THREE.Group(), mats = modelMats({ alpha: spec.alpha, ...extra }), f = this.figure(geo, mats, (spec.s || 1) * .82), ring = new THREE.Mesh(this.ringGeo, ringMat()); ring.position.y = .02; ring.scale.setScalar(Math.max(.75, Math.min(1.5, (spec.s || 1) * .95))); mats.u.uPh.value = Math.random() * 6; g.add(ring, f); this.scene.add(g);
+    const g = new THREE.Group(), mats = modelMats({ alpha: spec.alpha, ...extra }), f = this.figure(geo, mats, (spec.s || 1) * .82), ring = new THREE.Mesh(this.ringGeo, ringMat()); ring.position.y = .02; ring.scale.setScalar(Math.max(.75, Math.min(1.5, (spec.s || 1) * .95))); mats.u.uPh.value = Math.random() * 6; if (geo.userData.swing) mats.u.uSwing.value.set(...geo.userData.swing); g.add(ring, f); this.scene.add(g);
     return { g, f, ring, u: mats.u, spec, x: 0, y: 0, px: 0, pz: 0, fx: 0, fz: 0, mt: 1, yaw: PI / 4, ty: PI / 4, atk: 0, ax: 0, az: 0, born: this.t, fly: spec.fly || 0 };
   }
   moveTo(e, x, y, snap) { if (snap) { e.fx = e.px = x; e.fz = e.pz = y; e.mt = 1; } else if (e.x !== x || e.y !== y) { const d = Math.max(Math.abs(x - e.px), Math.abs(y - e.pz)); e.fx = e.px; e.fz = e.pz; e.mt = d > 6 ? 1 : 0; e.dur = d > 2 ? .22 : .15; e.ty = Math.atan2(x - e.px, y - e.pz); if (d > 6) { this.sparks(x, .4, y, 0xb080ff, 16, 1.4, .5); e.px = x; e.pz = y; } } e.x = x; e.y = y; }
@@ -236,7 +237,7 @@ export class World {
     const mv = e.mt < 1 ? 1 : 0; e.mv = (e.mv || 0) + (mv - (e.mv || 0)) * Math.min(1, dt * 14); e.atk = Math.max(0, e.atk - dt * 4.2); e.hit = Math.max(0, (e.hit || 0) - dt * 5); const L = Math.sin(e.atk * PI);
     let d = e.ty - e.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); e.yaw += d * Math.min(1, dt * 13); const hop = mv ? Math.sin(e.mt * PI) * .09 : 0, b = Math.min(1, (this.t - e.born) * 5);
     const tp = this.top(e.x, e.y); e.top ??= tp; e.top += (tp - e.top) * Math.min(1, dt * 12); e.g.position.set(e.px + e.ax * L * .34, e.top, e.pz + e.az * L * .34); const y = (e.lift || 0) + e.fly + (e.fly ? Math.sin(this.t * 2.2 + e.u.uPh.value) * .05 : 0) + hop; e.f.position.y = y; e.f.rotation.y = e.yaw; if (!e.end) e.f.scale.setScalar((e.spec.s || 1) * .82 * (.4 + .6 * b)); if (e.steed) { e.steed.rotation.y = e.yaw; e.steed.position.y = hop; e.su.uMove.value = e.mv; }
-    e.u.uMove.value = e.mv; e.u.uAtk.value = L; e.u.uFlash.value = e.hit * .8;
+    e.u.uMove.value = e.mv; e.u.uAtk.value = e.f.children[0].geometry.userData.swing ? swingAt(1 - e.atk) : L; e.u.uFlash.value = e.hit * .8;
   }
 
   // ------------------------------------------------------------ picking and pictures

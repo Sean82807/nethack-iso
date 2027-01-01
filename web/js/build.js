@@ -8,17 +8,17 @@ export const dark = (c, t = 0.35) => mix(c, 0x120a24, t);
 export const light = (c, t = 0.35) => mix(c, 0xfff0d0, t);
 
 // animation kinds, evaluated in the vertex shader (see shaders.js)
-export const LEG = 1, ARM = 2, WING = 3, TAIL = 4, HEAD = 5, WOBBLE = 6, SPIN = 7, WEAPON = 8, FLAME = 9;
+export const LEG = 1, ARM = 2, WING = 3, TAIL = 4, HEAD = 5, WOBBLE = 6, SPIN = 7, WEAPON = 8, FLAME = 9, CLOTH = 10;
 
 const M = new THREE.Matrix4(), N = new THREE.Matrix3(), V = new THREE.Vector3(), E = new THREE.Euler(), Q = new THREE.Quaternion(), S = new THREE.Vector3();
 
 export class Build {
-  constructor() { this.p = []; this.n = []; this.c = []; this.a = []; this.v = []; this.g = []; this.xf = []; }
-  // o: {r:[x,y,z] rotation, a:kind, ph:phase, amp, piv:[x,y,z], glow}
+  constructor() { this.p = []; this.n = []; this.c = []; this.a = []; this.v = []; this.g = []; this.xf = []; this.b = []; this.k = []; }
+  // o: {r:[x,y,z] rotation, a:kind, ph:phase, amp, piv:[x,y,z], glow, joint:[x,y,z] elbow or knee, w:[share of its bend per vertex], ink: outline width, 1 = normal}
   tri(vs, ns, color, o) {
     const c = hex(color), an = [o.a || 0, o.ph || 0, o.amp ?? 1], piv = o.piv || [0, 0, 0];
     for (let i = 0; i < vs.length; i++) {
-      this.p.push(...vs[i]); this.n.push(...ns[i]); this.c.push(...c); this.a.push(...an); this.v.push(...piv); this.g.push(o.glow || 0);
+      this.p.push(...vs[i]); this.n.push(...ns[i]); this.c.push(...c); this.a.push(...an); this.v.push(...piv); this.g.push(o.glow || 0); this.b.push(...(o.joint || [0, 0, 0]), o.w ? o.w[i] ?? o.w : 0); this.k.push(o.ink ?? 1);
     }
   }
   // indexed-grid surface from f(u,v) -> [pos, normal]
@@ -69,11 +69,22 @@ export class Build {
       this.tri([A[i], B[i], B[j], A[i], B[j], A[j]], [e, e, e, e, e, e], color, o); }
     return this;
   }
+  // smooth surface from f(u, v) -> position; normals are derived. color and o.w may be functions of (u, v); o.up tilts the normals upwards for calmer light
+  surf(nu, nv, f, color, o = {}) {
+    const P = [], e = 1e-3, sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], cl = x => Math.min(1 - e, Math.max(e, x)), W = typeof o.w === 'function' ? o.w : () => o.w || 0, K = typeof color === 'function' ? color : () => color;
+    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
+      const u = i / nu, v = j / nv, c = cl(v), d = o.open ? cl(u) : u, a = sub(f(d + e, c), f(d - e, c)), b = sub(f(d, c + e), f(d, c - e)), n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], l = (Math.hypot(...n) || 1) * (o.flip ? -1 : 1), m = [n[0] / l, n[1] / l + (o.up || 0), n[2] / l], q = Math.hypot(...m) || 1;
+      P.push([f(u, v), m.map(x => x / q), W(u, v)]); }
+    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+      const k = i * (nv + 1) + j, a = P[k], b = P[k + nv + 1], c = P[k + nv + 2], d = P[k + 1], q = o.flip ? [a, c, b, a, d, c] : [a, b, c, a, c, d];
+      this.tri(q.map(x => x[0]), q.map(x => x[1]), K((i + .5) / nu, (j + .5) / nv), { ...o, w: q.map(x => x[2]) }); }
+    return this;
+  }
   both(f) { f(-1); f(1); return this; }
   // everything added by f is scaled/moved afterwards
   group(f, { at = [0, 0, 0], s = 1, r = [0, 0, 0] } = {}) {
     const i0 = this.p.length; f(this); E.set(...r); Q.setFromEuler(E); M.compose(V.set(...at), Q, S.setScalar(s)); N.setFromMatrix4(M);
-    for (let i = i0; i < this.p.length; i += 3) { V.set(this.p[i], this.p[i + 1], this.p[i + 2]).applyMatrix4(M).toArray(this.p, i); V.set(this.n[i], this.n[i + 1], this.n[i + 2]).applyMatrix3(N).normalize().toArray(this.n, i); V.set(this.v[i], this.v[i + 1], this.v[i + 2]).applyMatrix4(M).toArray(this.v, i); }
+    for (let i = i0; i < this.p.length; i += 3) { V.set(this.p[i], this.p[i + 1], this.p[i + 2]).applyMatrix4(M).toArray(this.p, i); V.set(this.n[i], this.n[i + 1], this.n[i + 2]).applyMatrix3(N).normalize().toArray(this.n, i); V.set(this.v[i], this.v[i + 1], this.v[i + 2]).applyMatrix4(M).toArray(this.v, i); const j = i / 3 * 4; V.set(this.b[j], this.b[j + 1], this.b[j + 2]).applyMatrix4(M).toArray(this.b, j); }
     return this;
   }
   done() {
@@ -82,7 +93,9 @@ export class Build {
     // ink outlines push along normals averaged per position, so that hard-edged boxes don't crack open
     const acc = new Map(), key = i => `${Math.round(this.p[i] * 500)},${Math.round(this.p[i + 1] * 500)},${Math.round(this.p[i + 2] * 500)}`;
     for (let i = 0; i < this.p.length; i += 3) { const k = key(i), v = acc.get(k) || [0, 0, 0]; v[0] += this.n[i]; v[1] += this.n[i + 1]; v[2] += this.n[i + 2]; acc.set(k, v); }
-    const o = []; for (let i = 0; i < this.p.length; i += 3) { const v = acc.get(key(i)), l = Math.hypot(...v) || 1; o.push(v[0] / l, v[1] / l, v[2] / l); } F('aOut', o, 3);
+    const o = []; for (let i = 0; i < this.p.length; i += 3) { const v = acc.get(key(i)), l = Math.hypot(...v) || 1; const m = this.k[i / 3] / l; o.push(v[0] * m, v[1] * m, v[2] * m); } F('aOut', o, 3);
+    if (this.hip !== undefined) { // jointed figure: height above the hips, for turning and leaning the upper body
+      F('aBend', this.b, 4); const up = []; for (let i = 0; i < this.p.length; i += 3) { const k = this.a[i]; up.push(k === LEG ? 0 : Math.max(0, (k === 0 || k === CLOTH ? this.p[i + 1] : this.v[i + 1]) - this.hip)); } F('aUp', up, 1); }
     g.computeBoundingBox(); g.computeBoundingSphere(); g.boundingSphere.radius *= 1.6; return g;
   }
 }
