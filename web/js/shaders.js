@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { THEMES } from './palette.js';
 
-export const COLS = 80, ROWS = 21;
+export const COLS = 80, ROWS = 21, STUB = .12; // STUB: height of walls that must not hide anything
 const C = c => { const v = new THREE.Vector3(); v.set((c >> 16 & 255) / 255, (c >> 8 & 255) / 255, (c & 255) / 255); return v; };
 export const vec = C;
 
@@ -95,12 +95,29 @@ void main(){
   vec3 c=shade(a,n,L,vGlow*(1.-uTint.a),.85); c=mix(c,vec3(1.,.95,.85),uFlash);
   gl_FragColor=vec4(finish(c,L.a),uAlpha);
 }`;
-const F_INK = FRAG + `uniform float uAlpha,uLit; void main(){ vec4 L=lightAt(vLp); float a=max(L.a,uLit); if(a<.05) discard; gl_FragColor=vec4(finish(uVoid0*.35,a),uAlpha); }`;
+const F_INK = FRAG + `uniform float uAlpha,uLit;
+#ifdef INST
+varying vec4 vDat;
+#endif
+void main(){ vec4 L=lightAt(vLp); float a=max(L.a,uLit),o=uAlpha; if(a<.05) discard;
+  #ifdef INST
+  if(vDat.z>0.){ if(vW.y<${STUB}) discard; o=vDat.z; }
+  #endif
+  vec3 c=uVoid0*.35;
+  #ifdef GHOST
+  c=mix(mix(uCap,uTrim,.5)*(.45+L.rgb*.6),c,smoothstep(.4,1.,o)); o=max(o,.62); // a bright edge shows where the wall still stands
+  #endif
+  gl_FragColor=vec4(finish(c,a),o); }`;
 
 export function modelMats(opts = {}) { // [body, ink]; independent uniforms, same compiled program
   const t = opts.alpha !== undefined && opts.alpha < 1, u = own(), body = mk(F_MODEL, { u, transparent: t }), ink = mk(F_INK, { u, defs: { OUTLINE: 1 }, side: THREE.BackSide, transparent: t });
   if (t) u.uAlpha.value = opts.alpha; if (opts.tint) u.uTint.value.set(...C(opts.tint[0]).toArray(), opts.tint[1]); if (opts.lit) u.uLit.value = opts.lit; return { body, ink, u };
 }
+// see-through version, drawn after everything else: depth alone first, so that only the nearest faces are blended
+const ghost = (order, o) => ({ transparent: true, depthWrite: order === 9, colorWrite: order !== 9, ...o });
+const ordered = (m, order) => { m.userData.order = order; return m; };
+export function ghostMats() { const u = own(), f = (frag, n, o) => ordered(mk(frag, ghost(n, { u, ...o })), n); return { u, all: [f(F_MODEL, 9), f(F_INK, 10, { defs: { OUTLINE: 1, GHOST: 1 }, side: THREE.BackSide }), f(F_MODEL, 11)] }; }
+export const ghostWall = () => [ordered(wallMat(ghost(9)), 9), ordered(mk(F_INK, ghost(10, { defs: { OUTLINE: 1, INST: 1, GHOST: 1 }, side: THREE.BackSide })), 10), ordered(wallMat(ghost(11)), 11)];
 export function instInk() { return mk(F_INK, { defs: { OUTLINE: 1, INST: 1 }, side: THREE.BackSide }); }
 export function instModel() { return mk(F_MODEL, { defs: { INST: 1 } }); }
 
@@ -133,10 +150,11 @@ void main(){
   gl_FragColor=vec4(finish(c,L.a),1.);
 }`, { defs: { INST: 1 } });
 
-// walls: a plain block; mouldings, pilasters and meander are drawn on it. iDat = height, style, -, seed
-export const wallMat = () => mk(FRAG + `
+// walls: a plain block; mouldings, pilasters and meander are drawn on it. iDat = height, style, opacity (0 = solid), seed
+export const wallMat = (o = {}) => mk(FRAG + `
 varying vec4 vDat; varying vec3 vObj;
 void main(){
+  if(vDat.z>0.&&vW.y<${STUB}) discard;
   vec3 n=normalize(vN); vec2 w=vW.xz; vec4 L=lightAt(vLp); vec2 ff=vLp+n.xz*.75; vec4 L2=lightAt(ff); L.rgb=mix(max(L.rgb,L2.rgb),L2.rgb,.35); float h=vDat.x,y=vW.y; float fine=vn(vec2((w.x-w.y)*11.,y*11.)+w*3.); vec3 c;
   float along=abs(n.x)>.5?w.y:w.x, a=fract(along+.5)-.5, br=fbm(vec2(along*1.7,y*2.1)+vDat.w*3.);
   if(n.y>.5){ vec2 f=w-vLp; float e=max(abs(f.x),abs(f.y)); c=mix(uCap,uWall,.45)*(.72+fbm(w*2.6)*.36); c=mix(c,uWall*.75,smoothstep(.02,.0,abs(e-.33))*.6*step(uPattern,.5)); if(uPattern>.5&&uPattern<1.5) c*=.72+.5*vn(w*4.); L.rgb*=.92; }
@@ -152,8 +170,8 @@ void main(){
       c*=.72+.38*smoothstep(0.,.5,y); }
   }
   c=shade(c,n,L,0.,.55); if(y<0.){ float k=clamp(-y/.8,0.,1.); c=mix(c*(1.-k*.6),voidCol(),k*k); }
-  gl_FragColor=vec4(finish(c,L.a),1.);
-}`, { defs: { INST: 1 } });
+  gl_FragColor=vec4(finish(c,L.a),vDat.z>0.?vDat.z:1.);
+}`, { defs: { INST: 1 }, ...o });
 
 // liquids and sky: iDat.y kind 0 water, 1 lava, 2 ice, 3 air, 4 cloud
 export const fluidMat = () => mk(FRAG + `

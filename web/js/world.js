@@ -2,14 +2,15 @@
 import * as THREE from 'three';
 import { Build, dark, light } from './build.js';
 import { NHC, themeFor } from './palette.js';
-import { COLS, ROWS, G, applyTheme, vec, modelMats, instInk, instModel, floorMat, wallMat, fluidMat, backdrop, ringMat, cursorMat, dotMat, moteMat } from './shaders.js';
+import { COLS, ROWS, STUB, G, applyTheme, vec, modelMats, instInk, instModel, floorMat, wallMat, ghostWall, ghostMats, fluidMat, backdrop, ringMat, cursorMat, dotMat, moteMat } from './shaders.js';
 import { species, hero as heroGeo } from './monsters.js';
 import { object, feature } from './objects.js';
 
 const N = COLS * ROWS, PI = Math.PI, DIR = new THREE.Vector3(1, 1.27, 1).normalize(), UP = new THREE.Vector3(0, 1, 0);
 const EXPL = [0x5a4a8a, 0x90e050, 0x9a7040, 0x50a0ff, 0xd070ff, 0xff7a20, 0x90e8ff]; // explosion types in display.h order
 const ZAP = [0xff60ff, 0xff7a20, 0x90e8ff, 0xb090ff, 0xffffff, 0xffff70, 0x90e050, 0xa0ff40]; // missile fire cold sleep death lightning poison acid
-const isWall = b => b >= 1 && b <= 11, isDoor = b => b >= 12 && b <= 16, isCorr = b => b === 21 || b === 22 || b === 80, isFluid = b => b >= 32 && b <= 34 || b >= 39 && b <= 41 || b === 81, isHall = b => b >= 17 && !isCorr(b);
+const isWall = b => b >= 1 && b <= 11, isDoor = b => b >= 12 && b <= 16, isCorr = b => b === 21 || b === 22 || b === 80, isFluid = b => b >= 32 && b <= 34 || b >= 39 && b <= 41 || b === 81, isHall = b => b >= 17 && !isCorr(b), isGate = b => b >= 13 && b <= 16 || b === 37 || b === 38;
+const CLEAR = .28; // opacity of a wall with something behind it
 const hash = (x, y) => { let h = x * 374761393 + y * 668265263; h = (h ^ h >> 13) * 1274126177; return ((h ^ h >> 16) >>> 0) / 4294967296; };
 const ease = t => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
 
@@ -22,10 +23,10 @@ export class World {
     this.lt = new Float32Array(N * 4); this.ln = new Float32Array(N * 4); this.lb = new Uint8Array(N * 4);
     this.tex = new THREE.DataTexture(this.lb, COLS, ROWS, THREE.RGBAFormat); this.tex.minFilter = this.tex.magFilter = THREE.LinearFilter; this.tex.needsUpdate = true; G.uLight.value = this.tex;
     this.cells = new Int32Array(N * 5).fill(-1); this.lit = new Uint8Array(N); this.ux = this.uy = 0; this.level = { flags: 0, dnum: -1, dlevel: -1 }; this.hero = null;
-    this.geo = new Map(); this.icons = new Map(); this.ents = new Map(); this.feat = new Map(); this.items = new Map(); this.gone = []; this.lights = []; this.fx = []; this.flash = []; this.theme = null; this.t = 0; this.lay = null; this.mons = []; this.objs = [];
+    this.geo = new Map(); this.icons = new Map(); this.ents = new Map(); this.feat = new Map(); this.items = new Map(); this.walls = new Map(); this.tall = new Map(); this.fade = new Map(); this.hides = new Set(); this.gone = []; this.lights = []; this.fx = []; this.flash = []; this.theme = null; this.t = 0; this.lay = null; this.mons = []; this.objs = [];
     this.mObj = modelMats(); this.mStatue = modelMats({ tint: [0xb8bcd0, 1] }); this.mCorpse = modelMats({ tint: [0x9a7078, .45] }); this.mDetect = modelMats({ tint: [0xff70c0, .6], alpha: .6 }); this.mIcon = modelMats({ lit: 1.08 });
     this.terrain(); this.particles();
-    this.cursor = new THREE.Mesh(new THREE.PlaneGeometry(1.16, 1.16).rotateX(-PI / 2), cursorMat()); this.cursor.visible = false; this.cursor.renderOrder = 5; this.hover = new THREE.Mesh(this.cursor.geometry, cursorMat()); this.hover.material.uniforms.uC.value.set(1, 1, 1, .35); this.hover.visible = false; this.hover.renderOrder = 4; this.scene.add(this.cursor, this.hover);
+    this.cursor = new THREE.Mesh(new THREE.PlaneGeometry(1.16, 1.16).rotateX(-PI / 2), cursorMat()); this.cursor.visible = false; this.cursor.renderOrder = 12; this.hover = new THREE.Mesh(this.cursor.geometry, cursorMat()); this.hover.material.uniforms.uC.value.set(1, 1, 1, .35); this.hover.visible = false; this.hover.renderOrder = 12; this.scene.add(this.cursor, this.hover);
     this.ringGeo = new THREE.PlaneGeometry(1.1, 1.1).rotateX(-PI / 2); this.setTheme('dungeon'); this.resize();
   }
   resize() { const c = this.r.domElement, w = c.clientWidth || innerWidth, h = c.clientHeight || innerHeight, pr = Math.min(devicePixelRatio || 1, w * h > 1.6e6 ? 1.5 : 2); this.r.setPixelRatio(pr); this.r.setSize(w, h, false); this.w = w; this.h = h; this.r.getDrawingBufferSize(G.uRes.value); this.fit(); }
@@ -42,7 +43,7 @@ export class World {
   }
   setLevel(l) {
     const p = this.level, moved = p.dnum !== l.dnum || p.dlevel !== l.dlevel; this.level = l; this.setTheme(themeFor(l));
-    if (moved) { this.lit.fill(0); this.lt.fill(0); this.cells.fill(-1); this.clearFeatures(); for (const e of this.ents.values()) this.drop(e); this.ents.clear(); for (const m of this.items.values()) this.scene.remove(m); this.items.clear(); this.heroSnap = true; this.dirty = true; }
+    if (moved) { this.lit.fill(0); this.lt.fill(0); this.cells.fill(-1); this.clearFeatures(); this.fade.clear(); this.hides.clear(); for (const e of this.ents.values()) this.drop(e); this.ents.clear(); for (const m of this.items.values()) this.scene.remove(m); this.items.clear(); this.heroSnap = true; this.dirty = true; }
   }
   clearFeatures() { for (const f of this.feat.values()) this.scene.remove(f.m); this.feat.clear(); }
   setCells(a, ux, uy) { // called often; the scene is updated once per frame
@@ -63,23 +64,23 @@ export class World {
 
   // ------------------------------------------------------------ terrain
   terrain() {
-    const box = (w, h, d, y) => new Build().box([0, y, 0], [w, h, d], 0xffffff).done(), inst = (geo, mat, ink) => { const g = new THREE.InstancedBufferGeometry(); for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]); g.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array(N * 4), 4)); g.setAttribute('iDat', new THREE.InstancedBufferAttribute(new Float32Array(N * 4), 4)); g.instanceCount = 0; const ms = [new THREE.Mesh(g, mat)]; if (ink) ms.push(new THREE.Mesh(g, ink)); ms.forEach(m => { m.frustumCulled = false; this.scene.add(m); }); return { g, n: 0 }; };
+    const box = (w, h, d, y) => new Build().box([0, y, 0], [w, h, d], 0xffffff).done(), inst = (geo, ...mats) => { const g = new THREE.InstancedBufferGeometry(); for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]); g.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array(N * 4), 4)); g.setAttribute('iDat', new THREE.InstancedBufferAttribute(new Float32Array(N * 4), 4)); g.instanceCount = 0; for (const mat of mats) { const m = new THREE.Mesh(g, mat); m.frustumCulled = false; m.renderOrder = mat.userData.order || 0; this.scene.add(m); } return { g, n: 0 }; };
     const split = (a, b) => { const A = new Build(); A.box([0, a, 0], [1, -a, 1], 0xffffff); A.box([0, 0, 0], [1, b, 1], 0xffffff); return A.done(); }, ink = instInk(), w = wallMat();
     const sc = new Build(); sc.box([0, .62, .52], [.12, .16, .1], 0x5a4a5c); sc.lathe([0, .74, .6], [[.03, -.08], [.1, 0], [.12, .05]], 0xf2c14e); for (let i = 0; i < 4; i++) sc.cone([Math.sin(i * 2) * .03, .78, .6 + Math.cos(i * 2) * .03], .07 - i * .008, .22 + i * .05, i % 2 ? 0xffd060 : 0xff8020, { a: 9, ph: i, glow: 1, piv: [0, 0, 0] });
     const pl = new Build(); pl.box([0, -.7, 0], [1.1, .7, 1.1], 0xffffff); pl.box([0, 0, 0], [1.1, 1, 1.1], 0xffffff);
-    this.T = { floor: inst(box(1, .5, 1, -.5), floorMat()), path: inst(box(.94, .4, .94, -.42), floorMat(), ink), wall: inst(split(-.8, 1), w, ink), pillar: inst(pl.done(), w, ink), fluid: inst(box(1, .5, 1, -.62), fluidMat()), sconce: inst(sc.done(), instModel(), ink) };
+    const block = split(-.8, 1), post = pl.done(), gw = ghostWall(); this.T = { gwall: inst(block, ...gw), gpillar: inst(post, ...gw), floor: inst(box(1, .5, 1, -.5), floorMat()), path: inst(box(.94, .4, .94, -.42), floorMat(), ink), wall: inst(block, w, ink), pillar: inst(post, w, ink), fluid: inst(box(1, .5, 1, -.62), fluidMat()), sconce: inst(sc.done(), instModel(), ink) };
   }
   put(k, x, y, z, rot, a, b, c, d) { const t = this.T[k], p = t.g.attributes.iPos.array, q = t.g.attributes.iDat.array, i = t.n++ * 4; p[i] = x; p[i + 1] = y; p[i + 2] = z; p[i + 3] = rot; q[i] = a; q[i + 1] = b; q[i + 2] = c; q[i + 3] = d; }
   top(x, y) { return { 23: .46, 82: .46, 27: .52, 28: .1, 29: .42, 30: .4, 31: .3 }[this.bg(x, y)] || 0; } // height of what one stands on
   bg(x, y) { return x < 1 || y < 0 || x >= COLS || y >= ROWS ? -1 : this.cells[(y * COLS + x) * 5 + 1]; }
   rebuild() {
-    this.dirty = false; for (const k in this.T) this.T[k].n = 0; this.lights = []; const keep = new Set(), hall = (x, y) => isHall(this.bg(x, y)), rough = this.theme.pattern === 'rough';
+    this.dirty = false; for (const k in this.T) this.T[k].n = 0; this.lights = []; this.walls.clear(); this.tall.clear(); const keep = new Set(), hall = (x, y) => isHall(this.bg(x, y)), rough = this.theme.pattern === 'rough';
     for (let y = 0; y < ROWS; y++) for (let x = 1; x < COLS; x++) {
       const i = y * COLS + x, b = this.cells[i * 5 + 1], fl = this.cells[i * 5 + 3], s = hash(x, y); if (b <= 0) continue;
       const edge = f => (f(x, y - 1) ? 1 : 0) + (f(x + 1, y) ? 2 : 0) + (f(x, y + 1) ? 4 : 0) + (f(x - 1, y) ? 8 : 0);
       if (isWall(b)) {
         const front = hall(x, y + 1) || hall(x + 1, y) || hall(x + 1, y + 1), back = hall(x, y - 1) || hall(x - 1, y) || hall(x - 1, y - 1); let h = front && !back ? 1.3 : front ? .42 : .12;
-        if (rough) h *= .72 + s * .55; const corner = b >= 3 && b <= 7 || (b >= 8 && s > .3); if (corner && !rough) this.put('pillar', x, 0, y, 0, h + (h > 1 ? .14 : .08), 1, 0, s); else this.put('wall', x, 0, y, 0, h, 0, 0, s);
+        if (rough) h *= .72 + s * .55; const corner = b >= 3 && b <= 7 || (b >= 8 && s > .3); const post = corner && !rough, top = post ? h + (h > 1 ? .14 : .08) : h; this.walls.set(i, { post, h: top, s }); if (h > .3) this.tall.set(i, [.5, .5, top]);
         if (h > .85 && !corner && !rough || h > .9 && rough && s > .8) { const S = hall(x, y + 1), E = hall(x + 1, y), f = S ? i + COLS : i + 1; if ((S || E) && this.lit[f] && (S ? x : y) % 5 === 2) { this.put('sconce', x, .06, y, S ? 0 : PI / 2, 1, 0, 0, s); this.lights.push([x + (S ? 0 : .8), y + (S ? .8 : 0), this.theme.fire, .75, 3.2, s * 9]); } }
         continue;
       }
@@ -90,11 +91,46 @@ export class World {
       if (b >= 12 && b <= 38 || b >= 79) this.place(i, b, x, y, fl, keep);
     }
     for (const [k, f] of this.feat) if (!keep.has(k)) { this.scene.remove(f.m); this.feat.delete(k); }
-    for (const k in this.T) { const t = this.T[k]; t.g.instanceCount = t.n; for (const a of ['iPos', 'iDat']) { t.g.attributes[a].needsUpdate = true; } }
+    this.layWalls(); this.flush(Object.keys(this.T)); this.reveal();
+  }
+  flush(ks) { for (const k of ks) { const t = this.T[k]; t.g.instanceCount = t.n; for (const a of ['iPos', 'iDat']) t.g.attributes[a].needsUpdate = true; } }
+  // a faded wall is a solid stub with a see-through upper part
+  layWalls() {
+    const T = this.T; T.wall.n = T.pillar.n = T.gwall.n = T.gpillar.n = 0;
+    for (const [i, w] of this.walls) { const f = this.fade.get(i), k = w.post ? 'pillar' : 'wall', x = i % COLS, y = i / COLS | 0; this.put(k, x, 0, y, 0, f ? STUB : w.h, +w.post, 0, w.s); if (f) this.put('g' + k, x, 0, y, 0, w.h, +w.post, f, w.s); }
+    for (const [k, f] of this.feat) if (f.u || this.fade.has(k)) this.fadeGate(f, this.fade.get(k) || 1);
+  }
+  fadeGate(f, a) {
+    if (!f.u) { const g = ghostMats(), geo = f.m.children[0].geometry; f.u = g.u; for (const mat of g.all) { const m = new THREE.Mesh(geo, mat); m.renderOrder = mat.userData.order; f.m.add(m); } }
+    f.u.uAlpha.value = a; f.m.children.forEach((c, k) => { c.visible = k < 2 ? a >= 1 : a < 1; });
+  }
+  // finds the walls and doors between the camera and a figure or an item: rays from points on it against the blocks nearby
+  reveal() {
+    const H = this.hides; H.clear(); const hit = new Map();
+    const test = (x, z, y0, h, r) => {
+      let n = 0; hit.clear(); const X = Math.round(x), Z = Math.round(z);
+      for (const v of [.12, .5, .95]) for (const l of [-.7, 0, .7]) {
+        const px = x + l * r, pz = z - l * r, py = y0 + h * v; let any = false;
+        for (let dz = 0; dz < 3; dz++) for (let dx = 0; dx < 3; dx++) {
+          const i = (Z + dz) * COLS + X + dx, b = X + dx < COLS && Z + dz < ROWS && this.tall.get(i); if (!b) continue; const ox = X + dx - px, oz = Z + dz - pz;
+          if (Math.max(0, (ox - b[0]) / DIR.x, (oz - b[1]) / DIR.z) < Math.min((ox + b[0]) / DIR.x, (oz + b[1]) / DIR.z, (b[2] - py) / DIR.y)) { any = true; hit.set(i, 1); }
+        }
+        if (any) n++;
+      }
+      if (n > 1) for (const i of hit.keys()) H.add(i);
+    };
+    for (const e of this.ents.values()) { const b = e.f.children[0].geometry.boundingBox, s = (e.spec.s || 1) * .82; test(e.x, e.y, this.top(e.x, e.y) + e.fly + (e.lift || 0), b.max.y * s, Math.min(.42, (b.max.x - b.min.x) * s / 2)); }
+    for (const [i, m] of this.items) { const u = m.userData; if (!u.size) { const b = new THREE.Box3().setFromObject(u.f); u.size = [b.max.y - m.position.y, Math.min(.42, (b.max.x - b.min.x) / 2)]; } test(i % COLS, i / COLS | 0, m.position.y, ...u.size); }
+  }
+  fadeWalls(dt) {
+    const F = this.fade, k = 1 - Math.exp(-dt * 10); let n = 0; for (const i of this.hides) if (!F.has(i)) F.set(i, .999);
+    for (const [i, a] of F) { const to = this.hides.has(i) ? CLEAR : 1; if (a === to) continue; const b = a + (to - a) * k; n++; if (Math.abs(b - to) > .008) F.set(i, b); else if (to === 1) F.delete(i); else F.set(i, to); }
+    if (n) { this.layWalls(); this.flush(['wall', 'pillar', 'gwall', 'gpillar']); }
   }
   place(i, cm, x, y, fl, keep) {
     const horiz = fl & 0x40, rot = isDoor(cm) || cm === 17 || cm >= 35 && cm <= 38 ? (horiz || cm === 17 && isWall(this.bg(x - 1, y)) ? PI / 2 : 0) : cm === 28 || cm === 29 || cm === 30 ? PI / 4 : cm === 25 || cm === 84 ? PI / 4 : 0, key = i + (cm > 41 ? N : 0); keep.add(key);
     const old = this.feat.get(key), g = this.get('f' + cm, () => feature(cm, this.theme)); if (g.light) this.lights.push([x, y, g.light, .8, 2.6, i]);
+    if (isGate(cm)) { const b = g.geo.boundingBox, a = Math.max(-b.min.x, b.max.x), c = Math.max(-b.min.z, b.max.z); this.tall.set(i, rot ? [c, a, b.max.y] : [a, c, b.max.y]); }
     if (old && old.cm === cm && old.rot === rot) return; if (old) this.scene.remove(old.m); const m = this.figure(g.geo, this.mObj); m.position.set(x, .01, y); m.rotation.y = rot; this.scene.add(m); this.feat.set(key, { cm, rot, m });
   }
 
@@ -184,8 +220,9 @@ export class World {
   // ------------------------------------------------------------ per frame
   frame(dt) {
     dt = Math.min(dt, .1); this.t += dt; G.uTime.value = this.t;
-    if (this.fresh) { this.fresh = false; const A = this.pend, C = this.cells; for (let i = 0; i < N; i++) if (A[i * 5 + 1] !== C[i * 5 + 1] || (A[i * 5 + 3] ^ C[i * 5 + 3]) & 0x42) { this.dirty = true; break; } C.set(A); this.ux = this.nux; this.uy = this.nuy; for (let i = 0; i < N; i++) if ((C[i * 5 + 3] & 3) === 3) this.lit[i] = 1; this.syncFigures(); this.onCells?.(); }
+    if (this.fresh) { this.fresh = false; const A = this.pend, C = this.cells; for (let i = 0; i < N; i++) if (A[i * 5 + 1] !== C[i * 5 + 1] || (A[i * 5 + 3] ^ C[i * 5 + 3]) & 0x42) { this.dirty = true; break; } C.set(A); this.ux = this.nux; this.uy = this.nuy; for (let i = 0; i < N; i++) if ((C[i * 5 + 3] & 3) === 3) this.lit[i] = 1; this.syncFigures(); if (!this.dirty) this.reveal(); this.onCells?.(); }
     if (this.dirty) this.rebuild();
+    this.fadeWalls(dt);
     this.flash = this.flash.filter(([t, f]) => t > this.t || (f(), false));
     for (const e of this.ents.values()) this.pose(e, dt); this.gone = this.gone.filter(e => { const k = (this.t - e.end) / (e.killed ? .45 : .22); if (k >= 1) { this.drop(e); return false; } this.pose(e, dt); e.f.scale.setScalar((e.spec.s || 1) * .82 * (1 - k * k)); if (e.killed) { e.u.uFlash.value = 1 - k; e.f.rotation.z = k * 1.2; } return true; });
     for (const m of this.items.values()) if (m.userData.bob !== undefined) m.userData.f.position.y = .10 + Math.sin(this.t * 1.7 + m.userData.bob) * .035;
