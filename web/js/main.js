@@ -11,7 +11,7 @@ addEventListener('unhandledrejection', e => { if (e.reason?.name !== 'ExitStatus
 const ui = new UI(), world = new World(document.querySelector('#view')), engine = new Engine(ui, world); ui.world = world; ui.engine = engine; ui.sfx = n => ui.opt.sound && sfx(n);
 Object.assign(window, { nhWorld: world, nhEngine: engine, nhUI: ui }); // for debugging and tests
 const tick = input(ui, engine, world); let last = performance.now(), mm = 0;
-world.onHeroModel = geo => ui.portrait(geo); world.onCells = () => { mm = 1; };
+world.onHeroModel = geo => ui.portrait(geo); world.onCells = () => { mm = 1; }; world.onView = () => ui.view();
 const frame = now => { requestAnimationFrame(frame); tick(now); world.frame((now - last) / 1000); last = now; if (mm && engine.started) { mm = 0; ui.minimap(); } };
 addEventListener('resize', () => { world.resize(); if (engine.lay) ui.hud(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && engine.started && !engine.done) engine.hide(); });

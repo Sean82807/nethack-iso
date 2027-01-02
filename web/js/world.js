@@ -6,7 +6,9 @@ import { COLS, ROWS, STUB, G, applyTheme, vec, modelMats, instInk, instModel, fl
 import { species, hero as heroGeo } from './monsters.js';
 import { object, feature } from './objects.js';
 
-const N = COLS * ROWS, PI = Math.PI, DIR = new THREE.Vector3(1, 1.27, 1).normalize(), UP = new THREE.Vector3(0, 1, 0);
+const N = COLS * ROWS, PI = Math.PI, UP = new THREE.Vector3(0, 1, 0), DIR = new THREE.Vector3(); // DIR: from what is looked at to the camera
+const HOME = PI / 4, TILT = Math.atan(1.27 / Math.SQRT2), LOW = .5, HIGH = 1.2; // the quarter view: where the camera stands (south-east) and how high; limits of the height
+const KEY = G.uKeyDir.value.clone(), AROUND = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const EXPL = [0x5a4a8a, 0x90e050, 0x9a7040, 0x50a0ff, 0xd070ff, 0xff7a20, 0x90e8ff]; // explosion types in display.h order
 const ZAP = [0xff60ff, 0xff7a20, 0x90e8ff, 0xb090ff, 0xffffff, 0xffff70, 0x90e050, 0xa0ff40]; // missile fire cold sleep death lightning poison acid
 const isWall = b => b >= 1 && b <= 11, isDoor = b => b >= 12 && b <= 16, isCorr = b => b === 21 || b === 22 || b === 80, isFluid = b => b >= 32 && b <= 34 || b >= 39 && b <= 41 || b === 81, isHall = b => b >= 17 && !isCorr(b), isGate = b => b >= 13 && b <= 16 || b === 18 || b === 37 || b === 38;
@@ -20,13 +22,13 @@ export class World {
     const r = this.r = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     r.outputColorSpace = THREE.LinearSRGBColorSpace; r.setClearColor(0, 0);
     this.scene = new THREE.Scene(); this.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 160); this.zoom = 11.5; this.at = new THREE.Vector3(40, 0, 10); this.pan = new THREE.Vector2(); this.shake = 0;
-    G.uView.value.copy(DIR); this.scene.add(backdrop());
+    this.yaw = this.yawTo = HOME; this.tilt = this.tiltTo = TILT; this.was = this.at.clone(); this.scene.add(backdrop());
     this.lt = new Float32Array(N * 4); this.ln = new Float32Array(N * 4); this.lb = new Uint8Array(N * 4);
     this.tex = new THREE.DataTexture(this.lb, COLS, ROWS, THREE.RGBAFormat); this.tex.minFilter = this.tex.magFilter = THREE.LinearFilter; this.tex.needsUpdate = true; G.uLight.value = this.tex;
     this.cells = new Int32Array(N * 5).fill(-1); this.lit = new Uint8Array(N); this.ux = this.uy = 0; this.level = { flags: 0, dnum: -1, dlevel: -1 }; this.hero = null;
     this.geo = new Map(); this.icons = new Map(); this.ents = new Map(); this.feat = new Map(); this.items = new Map(); this.walls = new Map(); this.tall = new Map(); this.fade = new Map(); this.hides = new Set(); this.gone = []; this.lights = []; this.fx = []; this.flash = []; this.theme = null; this.t = 0; this.lay = null; this.mons = []; this.objs = [];
     this.mObj = modelMats(); this.mStatue = modelMats({ tint: [0xb8bcd0, 1] }); this.mCorpse = modelMats({ tint: [0x9a7078, .45] }); this.mDetect = modelMats({ tint: [0xff70c0, .6], alpha: .6 }); this.mIcon = modelMats({ lit: 1.08 });
-    this.terrain(); this.particles();
+    this.terrain(); this.particles(); this.face();
     this.cursor = new THREE.Mesh(new THREE.PlaneGeometry(1.16, 1.16).rotateX(-PI / 2), cursorMat()); this.cursor.visible = false; this.cursor.renderOrder = 12; this.hover = new THREE.Mesh(this.cursor.geometry, cursorMat()); this.hover.material.uniforms.uC.value.set(1, 1, 1, .35); this.hover.visible = false; this.hover.renderOrder = 12; this.scene.add(this.cursor, this.hover);
     this.ringGeo = new THREE.PlaneGeometry(1.1, 1.1).rotateX(-PI / 2); this.setTheme('dungeon'); this.resize();
   }
@@ -44,7 +46,7 @@ export class World {
   }
   setLevel(l) {
     const p = this.level, moved = p.dnum !== l.dnum || p.dlevel !== l.dlevel; this.level = l; this.setTheme(themeFor(l));
-    if (moved) { this.lit.fill(0); this.lt.fill(0); this.cells.fill(-1); this.clearFeatures(); this.fade.clear(); this.hides.clear(); for (const e of this.ents.values()) this.drop(e); this.ents.clear(); for (const m of this.items.values()) this.scene.remove(m); this.items.clear(); this.heroSnap = true; this.dirty = true; }
+    if (moved) { this.lit.fill(0); this.lt.fill(0); this.cells.fill(-1); this.clearFeatures(); this.walls.clear(); this.fade.clear(); this.hides.clear(); for (const e of this.ents.values()) this.drop(e); this.ents.clear(); for (const m of this.items.values()) this.scene.remove(m); this.items.clear(); this.heroSnap = true; this.dirty = true; }
   }
   clearFeatures() { for (const f of this.feat.values()) this.scene.remove(f.m); this.feat.clear(); }
   setCells(a, ux, uy) { // called often; the scene is updated once per frame
@@ -75,14 +77,14 @@ export class World {
   top(x, y) { return { 23: .46, 82: .46, 27: .52, 28: .1, 29: .42, 30: .4, 31: .3 }[this.bg(x, y)] || 0; } // height of what one stands on
   bg(x, y) { return x < 1 || y < 0 || x >= COLS || y >= ROWS ? -1 : this.cells[(y * COLS + x) * 5 + 1]; }
   rebuild() {
-    this.dirty = false; for (const k in this.T) this.T[k].n = 0; this.lights = []; this.walls.clear(); this.tall.clear(); const keep = new Set(), hall = (x, y) => isHall(this.bg(x, y)), rough = this.theme.pattern === 'rough';
+    const was = new Map(this.walls), [sx, sz] = this.side; this.dirty = false; for (const k in this.T) this.T[k].n = 0; this.lights = []; this.walls.clear(); this.tall.clear(); const keep = new Set(), hall = (x, y) => isHall(this.bg(x, y)), rough = this.theme.pattern === 'rough';
     for (let y = 0; y < ROWS; y++) for (let x = 1; x < COLS; x++) {
       const i = y * COLS + x, b = this.cells[i * 5 + 1], fl = this.cells[i * 5 + 3], s = hash(x, y); if (b <= 0) continue;
       const edge = f => (f(x, y - 1) ? 1 : 0) + (f(x + 1, y) ? 2 : 0) + (f(x, y + 1) ? 4 : 0) + (f(x - 1, y) ? 8 : 0);
       if (isWall(b)) {
-        const front = hall(x, y + 1) || hall(x + 1, y) || hall(x + 1, y + 1), back = hall(x, y - 1) || hall(x - 1, y) || hall(x - 1, y - 1); let h = front && !back ? 1.3 : front ? .42 : .12;
-        if (rough) h *= .72 + s * .55; const corner = b >= 3 && b <= 7 || (b >= 8 && s > .3); const post = corner && !rough, top = post ? h + (h > 1 ? .14 : .08) : h; this.walls.set(i, { post, h: top, s }); if (h > .3) this.tall.set(i, [.5, .5, top, 0]);
-        if (h > .85 && !corner && !rough || h > .9 && rough && s > .8) { const S = hall(x, y + 1), E = hall(x + 1, y), f = S ? i + COLS : i + 1; if ((S || E) && this.lit[f] && (S ? x : y) % 5 === 2) { this.put('sconce', x, .06, y, S ? 0 : PI / 2, 1, 0, 0, s); this.lights.push([x + (S ? 0 : .8), y + (S ? .8 : 0), this.theme.fire, .75, 3.2, s * 9]); } }
+        const front = this.ahead.some(([a, b]) => hall(x + a, y + b)), back = this.ahead.some(([a, b]) => hall(x - a, y - b)); let h = front && !back ? 1.3 : front ? .42 : .12;
+        if (rough) h *= .72 + s * .55; const corner = b >= 3 && b <= 7 || (b >= 8 && s > .3); const post = corner && !rough, top = post ? h + (h > 1 ? .14 : .08) : h; this.walls.set(i, { post, h: top, s, now: was.get(i)?.now ?? top }); if (h > .3) this.tall.set(i, [.5, .5, top, 0]);
+        if (h > .85 && !corner && !rough || h > .9 && rough && s > .8) { const q = [[0, sz], [sx, 0]].find(([a, b]) => (a || b) && hall(x + a, y + b)); if (q && this.lit[i + q[0] + q[1] * COLS] && (q[1] ? x : y) % 5 === 2) { this.put('sconce', x, .06, y, Math.atan2(...q), 1, 0, 0, s); this.lights.push([x + q[0] * .8, y + q[1] * .8, this.theme.fire, .75, 3.2, s * 9]); } }
         continue;
       }
       if (isFluid(b)) { const k = b === 33 ? 2 : b === 34 || b === 81 ? 1 : b === 39 ? 3 : b === 40 ? 4 : 0; this.put('fluid', x, k === 2 ? .1 : 0, y, 0, 1, k, edge((X, Y) => { const n = this.bg(X, Y); return n > 0 && !isFluid(n); }), s); if (k === 1 && (x + y) % 2 === 0) this.lights.push([x, y, 0xff6a20, .5, 2.2, s * 9]); if (b === 81) this.place(i, b, x, y, fl, keep); continue; }
@@ -98,7 +100,7 @@ export class World {
   // a faded wall is a solid stub with a see-through upper part
   layWalls() {
     const T = this.T; T.wall.n = T.pillar.n = T.gwall.n = T.gpillar.n = 0;
-    for (const [i, w] of this.walls) { const f = this.fade.get(i), k = w.post ? 'pillar' : 'wall', x = i % COLS, y = i / COLS | 0; this.put(k, x, 0, y, 0, f ? STUB : w.h, +w.post, 0, w.s); if (f) this.put('g' + k, x, 0, y, 0, w.h, +w.post, f, w.s); }
+    for (const [i, w] of this.walls) { const f = this.fade.get(i), k = w.post ? 'pillar' : 'wall', x = i % COLS, y = i / COLS | 0; this.put(k, x, 0, y, 0, f ? STUB : w.now, +w.post, 0, w.s); if (f) this.put('g' + k, x, 0, y, 0, w.now, +w.post, f, w.s); }
     for (const [k, f] of this.feat) if (f.u || this.fade.has(k)) this.fadeGate(f, this.fade.get(k) || 1);
   }
   fadeGate(f, a) {
@@ -107,14 +109,16 @@ export class World {
   }
   // finds the walls, doors and trees between the camera and a figure or an item: rays from points on it against the blocks nearby
   reveal() {
-    const H = this.hides; H.clear(); const hit = new Map();
+    const H = this.hides; H.clear(); const hit = new Map(), D = [DIR.x, DIR.z].map(v => Math.abs(v) < 1e-6 ? 1e-6 : v), fl = Math.hypot(DIR.x, DIR.z), cx = DIR.x / fl, cz = DIR.z / fl, far = 1.4 * fl / DIR.y + 1.3, near = [];
+    for (let z = -4; z < 5; z++) for (let x = -4; x < 5; x++) { const l = x * cx + z * cz; if (l > -.8 && l < far && Math.abs(x * cz - z * cx) < 1.5) near.push([x, z]); } // squares a ray can cross before it is above the walls
     const test = (x, z, y0, h, r) => {
       let n = 0; hit.clear(); const X = Math.round(x), Z = Math.round(z);
       for (const v of [.12, .5, .95]) for (const l of [-.7, 0, .7]) {
-        const px = x + l * r, pz = z - l * r, py = y0 + h * v; let any = false;
-        for (let dz = 0; dz < 3; dz++) for (let dx = 0; dx < 3; dx++) {
-          const i = (Z + dz) * COLS + X + dx, b = X + dx < COLS && Z + dz < ROWS && this.tall.get(i); if (!b) continue; const ox = X + dx - px, oz = Z + dz - pz;
-          if (Math.max(0, (ox - b[0]) / DIR.x, (oz - b[1]) / DIR.z, (b[3] - py) / DIR.y) < Math.min((ox + b[0]) / DIR.x, (oz + b[1]) / DIR.z, (b[2] - py) / DIR.y)) { any = true; hit.set(i, 1); }
+        const px = x + l * r * cz * Math.SQRT2, pz = z - l * r * cx * Math.SQRT2, py = y0 + h * v; let any = false;
+        for (const [dx, dz] of near) {
+          const i = (Z + dz) * COLS + X + dx, b = X + dx >= 0 && X + dx < COLS && Z + dz >= 0 && Z + dz < ROWS && this.tall.get(i); if (!b) continue; const ox = X + dx - px, oz = Z + dz - pz;
+          const bx = b[0] * Math.sign(D[0]), bz = b[1] * Math.sign(D[1]);
+          if (Math.max(0, (ox - bx) / D[0], (oz - bz) / D[1], (b[3] - py) / DIR.y) < Math.min((ox + bx) / D[0], (oz + bz) / D[1], (b[2] - py) / DIR.y)) { any = true; hit.set(i, 1); }
         }
         if (any) n++;
       }
@@ -126,6 +130,7 @@ export class World {
   fadeWalls(dt) {
     const F = this.fade, k = 1 - Math.exp(-dt * 10); let n = 0; for (const i of this.hides) if (!F.has(i)) F.set(i, .999);
     for (const [i, a] of F) { const to = this.hides.has(i) ? CLEAR : 1; if (a === to) continue; const b = a + (to - a) * k; n++; if (Math.abs(b - to) > .008) F.set(i, b); else if (to === 1) F.delete(i); else F.set(i, to); }
+    for (const w of this.walls.values()) if (w.now !== w.h) { n++; w.now = Math.abs(w.h - w.now) < .01 ? w.h : w.now + (w.h - w.now) * k; } // rises or sinks when the camera goes around
     if (n) { this.layWalls(); this.flush(['wall', 'pillar', 'gwall', 'gpillar']); }
   }
   place(i, cm, x, y, fl, keep) {
@@ -219,19 +224,36 @@ export class World {
   }
 
   // ------------------------------------------------------------ per frame
+  // the point of view: yaw goes around the hero, tilt up and down; both glide to where they were sent
+  turn(a, b = 0) { this.yawTo += a; this.tiltTo = Math.max(LOW, Math.min(HIGH, this.tiltTo + b)); }
+  turnStep(n) { this.yawTo = (Math.round(this.yawTo / HOME) + n) * HOME; }
+  quarter() { this.yawTo = HOME + Math.round((this.yawTo - HOME) / (2 * PI)) * 2 * PI; this.tiltTo = TILT; }
+  get turned() { return Math.abs(Math.sin((this.yawTo - HOME) / 2)) > .01 || Math.abs(this.tiltTo - TILT) > .01; }
+  glide(dt) {
+    const a = this.yawTo - this.yaw, b = this.tiltTo - this.tilt, k = 1 - Math.exp(-dt * 16); if (!a && !b) return; const y = this.yaw;
+    this.yaw = Math.abs(a) < .001 ? this.yawTo : y + a * k; this.tilt = Math.abs(b) < .001 ? this.tiltTo : this.tilt + b * k; G.uCam.value.x -= (this.yaw - y) * 9; this.face(); if (!this.dirty) this.reveal();
+  }
+  face() { // everything that depends on the angle; the light goes around with the camera, so that what one sees is lit alike from everywhere
+    const c = Math.cos(this.tilt), t = this.yaw - HOME, C = Math.cos(t), S = Math.sin(t), o = Math.round(this.yaw / HOME) & 7; DIR.set(Math.sin(this.yaw) * c, Math.sin(this.tilt), Math.cos(this.yaw) * c); G.uView.value.copy(DIR);
+    G.uKeyDir.value.set(KEY.x * C + KEY.z * S, KEY.y, KEY.z * C - KEY.x * S); G.uSide.value.set(.35 * C, -.35 * S);
+    if (o !== this.oct) { this.oct = o; this.side = [Math.round(Math.sin(o * HOME)), Math.round(Math.cos(o * HOME))]; this.ahead = AROUND.filter(([x, z]) => x * this.side[0] + z * this.side[1] > 0); this.dirty = true; }
+    this.onView?.();
+  }
+  // by how many eighths of a circle arrow keys turn; free: up is straight up on the screen, else the nearest of north, east, south, west
+  keyTurn(free) { const a = -this.yawTo / PI; return free ? Math.round(a * 4 - 2) + 2 : Math.round(a * 2 - 75 / 90) * 2 + 2; }
   frame(dt) {
-    dt = Math.min(dt, .1); this.t += dt; G.uTime.value = this.t;
+    dt = Math.min(dt, .1); this.t += dt; G.uTime.value = this.t; this.glide(dt);
     if (this.fresh) { this.fresh = false; const A = this.pend, C = this.cells; for (let i = 0; i < N; i++) if (A[i * 5 + 1] !== C[i * 5 + 1] || (A[i * 5 + 3] ^ C[i * 5 + 3]) & 0x42) { this.dirty = true; break; } C.set(A); this.ux = this.nux; this.uy = this.nuy; for (let i = 0; i < N; i++) if ((C[i * 5 + 3] & 3) === 3) this.lit[i] = 1; this.syncFigures(); if (!this.dirty) this.reveal(); this.onCells?.(); }
     if (this.dirty) this.rebuild();
     this.fadeWalls(dt);
     this.flash = this.flash.filter(([t, f]) => t > this.t || (f(), false));
     for (const e of this.ents.values()) this.pose(e, dt); this.gone = this.gone.filter(e => { const k = (this.t - e.end) / (e.killed ? .45 : .22); if (k >= 1) { this.drop(e); return false; } this.pose(e, dt); e.f.scale.setScalar((e.spec.s || 1) * .82 * (1 - k * k)); if (e.killed) { e.u.uFlash.value = 1 - k; e.f.rotation.z = k * 1.2; } return true; });
-    for (const m of this.items.values()) if (m.userData.bob !== undefined) m.userData.f.position.y = .10 + Math.sin(this.t * 1.7 + m.userData.bob) * .035;
+    for (const m of this.items.values()) if (m.userData.bob !== undefined) { const f = m.userData.f; f.position.y = .10 + Math.sin(this.t * 1.7 + m.userData.bob) * .035; f.rotation.y = this.yaw; }
     this.stepDots(dt); this.lighting(dt);
     const h = this.ents.get('hero'), tx = (h ? h.px : 40) + this.pan.x, tz = (h ? h.pz : 10) + this.pan.y, a = 1 - Math.exp(-dt * 6.5); this.at.x += (tx - this.at.x) * a; this.at.z += (tz - this.at.z) * a; this.shake *= Math.exp(-dt * 9);
     this.aim(); this.motes.material.uniforms.uAt.value.set(this.at.x, this.at.z); this.motes.visible = this.lay !== null || this.showMotes; this.r.render(this.scene, this.cam);
   }
-  aim() { const s = this.shake, q = Math.random; this.cam.position.set(this.at.x + (this.offX || 0) + (q() - .5) * s, .35 + (q() - .5) * s, this.at.z + (this.offZ || 0) + (q() - .5) * s).addScaledVector(DIR, 60); this.cam.up.copy(UP); this.cam.lookAt(this.cam.position.x - DIR.x, this.cam.position.y - DIR.y, this.cam.position.z - DIR.z); this.cam.updateMatrixWorld(); G.uCam.value.set(this.at.x, this.at.z); }
+  aim() { const s = this.shake, q = Math.random; this.cam.position.set(this.at.x + (this.offX || 0) + (q() - .5) * s, .35 + (q() - .5) * s, this.at.z + (this.offZ || 0) + (q() - .5) * s).addScaledVector(DIR, 60); this.cam.up.copy(UP); this.cam.lookAt(this.cam.position.x - DIR.x, this.cam.position.y - DIR.y, this.cam.position.z - DIR.z); this.cam.updateMatrixWorld(); const x = this.at.x - this.was.x, z = this.at.z - this.was.z, C = Math.cos(this.yaw), S = Math.sin(this.yaw); this.was.copy(this.at); G.uCam.value.x += x * C - z * S; G.uCam.value.y = 10 + 10 * Math.tanh((S * (this.at.x - COLS / 2) + C * (this.at.z - ROWS / 2)) / 20); }
   pose(e, dt) {
     if (e.mt < 1) { e.mt = Math.min(1, e.mt + dt / (e.dur || .15)); const k = ease(e.mt); e.px = e.fx + (e.x - e.fx) * k; e.pz = e.fz + (e.y - e.fz) * k; } else { e.px = e.x; e.pz = e.y; }
     const mv = e.mt < 1 ? 1 : 0; e.mv = (e.mv || 0) + (mv - (e.mv || 0)) * Math.min(1, dt * 14); e.atk = Math.max(0, e.atk - dt * 4.2); e.hit = Math.max(0, (e.hit || 0) - dt * 5); const L = Math.sin(e.atk * PI);
@@ -247,11 +269,11 @@ export class World {
   figureAt(mx, my, ok = () => true) {
     let best = null, min = this.h / (this.cam.top - this.cam.bottom) * this.cam.zoom * .38; for (const e of this.ents.values()) { if (!ok(e.x - this.ux, e.y - this.uy)) continue; const h = (e.top || 0) + e.f.position.y, [ax, ay] = this.project(e.px, h, e.pz), [bx, by] = this.project(e.px, h + .8 * (e.spec.s || 1), e.pz), k = Math.max(0, Math.min(1, ((mx - ax) * (bx - ax) + (my - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1))), l = Math.hypot(mx - ax - k * (bx - ax), my - ay - k * (by - ay)); if (l < min) { min = l; best = e; } } return best;
   }
-  dirFromScreen(dx, dy) { const a = Math.atan2(dy, dx) - PI / 4, i = Math.round(a / (PI / 4)) & 7; return [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]][i]; }
+  dirFromScreen(dx, dy) { return AROUND[Math.round((Math.atan2(dy, dx) - this.yaw) / (PI / 4)) & 7]; }
   picture(geo, { size = 96, yaw = .55, pitch = .38, head = false, u = {} } = {}) {
     const s = new THREE.Scene(), f = this.figure(geo, this.mIcon), bb = geo.boundingBox, c = bb.getCenter(new THREE.Vector3()), R = head ? .27 : Math.max(bb.max.y - bb.min.y, (bb.max.x - bb.min.x) * .95, (bb.max.z - bb.min.z) * .8) * .56; if (head) c.set(0, head, 0); f.position.set(-60 - c.x, -c.y, -60 - c.z); const p = new THREE.Group(); p.add(f); s.add(p); f.rotation.y = 0;
     const cam = new THREE.OrthographicCamera(-R, R, R, -R, .1, 40), D = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)); cam.position.set(-60, 0, -60).addScaledVector(D, 12); cam.lookAt(-60, 0, -60);
-    const rt = this.rt?.width === size ? this.rt : (this.rt = new THREE.WebGLRenderTarget(size, size, { samples: 4 })), ink = G.uInk.value, res = G.uRes.value.clone(), vw = G.uView.value.clone(); G.uInk.value = R * .032; G.uView.value.copy(D); this.mIcon.u.uPh.value = 0; this.r.setRenderTarget(rt); this.r.clear(); this.r.render(s, cam); const px = new Uint8Array(size * size * 4); this.r.readRenderTargetPixels(rt, 0, 0, size, size, px); this.r.setRenderTarget(null); G.uInk.value = ink; G.uRes.value.copy(res); G.uView.value.copy(vw);
+    const rt = this.rt?.width === size ? this.rt : (this.rt = new THREE.WebGLRenderTarget(size, size, { samples: 4 })), ink = G.uInk.value, res = G.uRes.value.clone(), vw = G.uView.value.clone(), kd = G.uKeyDir.value.clone(), sd = G.uSide.value.clone(); G.uInk.value = R * .032; G.uView.value.copy(D); G.uKeyDir.value.copy(KEY); G.uSide.value.set(.35, 0); this.mIcon.u.uPh.value = 0; this.r.setRenderTarget(rt); this.r.clear(); this.r.render(s, cam); const px = new Uint8Array(size * size * 4); this.r.readRenderTargetPixels(rt, 0, 0, size, size, px); this.r.setRenderTarget(null); G.uInk.value = ink; G.uRes.value.copy(res); G.uView.value.copy(vw); G.uKeyDir.value.copy(kd); G.uSide.value.copy(sd);
     const cv = document.createElement('canvas'); cv.width = cv.height = size; const x = cv.getContext('2d'), im = x.createImageData(size, size); for (let y = 0; y < size; y++) im.data.set(px.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4); x.putImageData(im, 0, 0); return cv.toDataURL();
   }
   icon(g) { // small portrait for any glyph, or null

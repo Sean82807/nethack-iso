@@ -12,7 +12,7 @@ export const G = {
   uKey: { value: C(0xffffff) }, uShade: { value: C(0x303060) }, uRim: { value: C(0xffc070) },
   uVoid0: { value: C(0) }, uVoid1: { value: C(0) }, uFloor: { value: C(0) }, uFloorB: { value: C(0) }, uLine: { value: C(0) }, uOrn: { value: C(0) },
   uWall: { value: C(0) }, uCap: { value: C(0) }, uTrim: { value: C(0) }, uPath: { value: C(0) }, uPattern: { value: 0 }, uFire: { value: C(0) },
-  uKeyDir: { value: new THREE.Vector3(-0.28, 0.80, 0.53).normalize() }, uView: { value: new THREE.Vector3(1, 1, 1).normalize() }, uInk: { value: 0.016 }, uCam: { value: new THREE.Vector2() },
+  uKeyDir: { value: new THREE.Vector3(-0.28, 0.80, 0.53).normalize() }, uView: { value: new THREE.Vector3(1, 1, 1).normalize() }, uSide: { value: new THREE.Vector2(.35, 0) }, uInk: { value: 0.016 }, uCam: { value: new THREE.Vector2() },
 };
 export function applyTheme(name) {
   const t = THEMES[name], S = (u, c) => G[u].value.copy(C(c));
@@ -26,7 +26,7 @@ float vn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h2
 float fbm(vec2 p){ return vn(p)*.55+vn(p*2.1+7.)*.3+vn(p*4.3+3.)*.15; }`;
 const FRAG = `
 precision highp float;
-uniform float uTime,uPattern; uniform sampler2D uLight; uniform vec2 uRes;
+uniform float uTime,uPattern; uniform sampler2D uLight; uniform vec2 uRes,uSide;
 uniform vec3 uKey,uShade,uRim,uVoid0,uVoid1,uFloor,uFloorB,uLine,uOrn,uWall,uCap,uTrim,uPath,uFire,uKeyDir,uView;
 varying vec3 vN,vCol,vW; varying float vGlow; varying vec2 vLp;
 ${NOISE}
@@ -35,7 +35,7 @@ vec4 lightAt(vec2 xz){ vec4 l=texture2D(uLight,(xz+.5)/vec2(${COLS}.,${ROWS}.));
 vec3 shade(vec3 alb,vec3 n,vec4 L,float glow,float rimK){
   float d=dot(n,uKeyDir), b=.48*smoothstep(-.06,.02,d)+.52*smoothstep(.50,.58,d);
   vec3 dk=alb*(uShade*1.25+.16), lt=alb*uKey*1.08; vec3 c=mix(dk,lt,b);
-  float r=pow(1.-max(dot(n,uView),0.),2.6)*smoothstep(-.2,.6,n.y+n.x*.35); c+=uRim*r*rimK*(.35+alb);
+  float r=pow(1.-max(dot(n,uView),0.),2.6)*smoothstep(-.2,.6,n.y+dot(n.xz,uSide)); c+=uRim*r*rimK*(.35+alb);
   c*=L.rgb; c+=alb*glow*1.15;
   float s=smoothstep(.55,.95,L.a), g=dot(c,vec3(.3,.55,.15)); c=mix(mix(vec3(g),uVoid1*1.4+g*.5,.55)*.8,c,mix(.15,1.,s));
   return c;
@@ -146,7 +146,7 @@ void main(){
   }
   if(top>.5){ // contact shade and gilded border where the floor ends
     float m=vDat.z, ao=1., bd=0.; vec4 dd=vec4(f.y+.5,.5-f.x,.5-f.y,f.x+.5); vec4 on=vec4(mod(m,2.),mod(floor(m/2.),2.),mod(floor(m/4.),2.),mod(floor(m/8.),2.));
-    ao*=1.-.50*on.x*smoothstep(.55,0.,dd.x)-.0; ao*=1.-.42*on.w*smoothstep(.55,0.,dd.w);
+    vec2 V=normalize(uView.xz); vec4 sh=vec4(.5,.42,.5,.42)*on*smoothstep(0.,.6,vec4(V.y,-V.x,-V.y,V.x))*smoothstep(.55,0.,dd); ao*=(1.-sh.x)*(1.-sh.y)*(1.-sh.z)*(1.-sh.w); // below the walls behind
     if(vDat.y<.5&&pt!=1.){ vec4 b=smoothstep(.022,.010,abs(dd-.085))+smoothstep(.014,.006,abs(dd-.145))*.7; b*=on; bd=clamp(max(max(b.x,b.y),max(b.z,b.w)),0.,1.); }
     c=mix(c,uTrim*(.75+fine*.35),bd*.7); c*=ao;
     c=shade(c,vec3(0.,1.,0.),L,0.,0.)*(.93+fine*.1);
